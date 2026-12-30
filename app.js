@@ -9,6 +9,8 @@ import {
   parseGlossaryEntries, normalizeTranslationTargets, TRANSLATION_LANGUAGES,
   translateCues, translationCheckIssues, bilingualSrtDownload,
   validateTranslation, cleanTranslationText, naturalSegmentCues, detectCueGaps, estimateEtaSeconds,
+  waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
+  correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, formatEta, wrapChineseText,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -28,6 +30,10 @@ const els = {
   chapterList: $('chapter-list'), btnExportChapters: $('btn-export-chapters'),
   exportNote: $('export-note'), exportList: $('export-list'),
   cloudUrl: $('cloud-url-input'), btnSaveCloud: $('btn-save-cloud'), cloudStatus: $('cloud-status'),
+  waveform: $('waveform'), waveWindow: $('wave-window'), waveTime: $('wave-time'),
+  subSize: $('sub-size'), subPosition: $('sub-position'), subColor: $('sub-color'), subNoPunct: $('sub-no-punct'),
+  btnExportVideo: $('btn-export-video'), btnCancelVideo: $('btn-cancel-video'),
+  videoExportStatus: $('video-export-status'), videoExportResult: $('video-export-result'),
 };
 
 const state = {
@@ -42,6 +48,8 @@ const state = {
   importedName: '', translating: false, translationPaused: false,
   translationWorker: null, translationPending: new Map(), translationSeq: 0,
   chromeTranslators: new Map(),
+  peaks: null, peaksFor: null, wavePromise: null, waveStart: 0, waveDrag: null,
+  pendingCorrection: null, exportingVideo: false, cancelVideoExport: false, lastOverlayText: null,
 };
 
 // ---------- 步驟導覽與區塊展開 ----------
@@ -98,6 +106,40 @@ function convertAllTraditional() {
   for (const chapter of state.chapters || []) {
     if (chapter.title) chapter.title = basicSimplifiedToTraditional(chapter.title);
   }
+}
+
+function subtitleStyle() {
+  return normalizeSubtitleStyle({
+    size: Number(els.subSize?.value), position: els.subPosition?.value,
+    color: els.subColor?.value, noPunctuation: els.subNoPunct?.checked,
+  });
+}
+function applyOverlayStyle() {
+  const st = subtitleStyle();
+  els.overlay.style.color = st.fill;
+  els.overlay.style.fontSize = `${Math.round(st.size * 0.8)}px`;
+  els.overlay.style.textShadow = `0 1px 3px ${st.outline}, 0 0 8px ${st.outline}, -1px 0 0 ${st.outline}, 1px 0 0 ${st.outline}`;
+  els.overlay.style.top = st.position === 'top' ? '6%' : st.position === 'middle' ? '46%' : '';
+  els.overlay.style.bottom = st.position === 'bottom' ? '7%' : '';
+  try { localStorage.setItem('ai-subtitle:sub-style', JSON.stringify({
+    size: els.subSize.value, position: els.subPosition.value,
+    color: els.subColor.value, noPunct: els.subNoPunct.checked,
+  })); } catch {}
+  state.lastOverlayText = null;
+  updateOverlay();
+}
+try {
+  const savedStyle = JSON.parse(localStorage.getItem('ai-subtitle:sub-style') || 'null');
+  if (savedStyle) {
+    if (savedStyle.size) els.subSize.value = savedStyle.size;
+    if (savedStyle.position) els.subPosition.value = savedStyle.position;
+    if (savedStyle.color) els.subColor.value = savedStyle.color;
+    els.subNoPunct.checked = savedStyle.noPunct !== false;
+  }
+} catch {}
+for (const input of [els.subSize, els.subPosition, els.subColor, els.subNoPunct]) {
+  input.addEventListener('input', applyOverlayStyle);
+  input.addEventListener('change', applyOverlayStyle);
 }
 
 // ---------- 自動存檔 ----------
@@ -214,6 +256,8 @@ for (const input of [els.langEn, els.langTh]) {
     try { localStorage.setItem('ai-subtitle:translation-targets', JSON.stringify(translationTargets())); } catch {}
     refreshTranslationIssues();
     renderAll();
+applyOverlayStyle();
+drawWaveform();
     updateBusyButtons();
     autosave();
   });
@@ -327,6 +371,7 @@ function selectFile(file, index = state.files.indexOf(file)) {
     : null;
   if (!sameFile) {
     state.audioData = null;
+    state.peaks = null; state.peaksFor = null; state.waveStart = 0; state.pendingCorrection = null;
     state.cues = [];
     state.originalCues = [];
     state.preTrimCues = [];
@@ -370,11 +415,13 @@ function selectFile(file, index = state.files.indexOf(file)) {
   els.fileInfo.textContent = restored ? `${file.name}，${state.cues.length}句` : file.name;
   renderFileQueue();
   renderAll();
+  ensureWaveform(file);
   if (restored && state.cues.length && !state.autoRunning) openWorkSteps();
   else if (!state.autoRunning) setCurrentStep(1);
 }
 els.video.addEventListener('loadedmetadata', () => {
   state.duration = els.video.duration || 0;
+  drawWaveform();
   if (state.currentFile && state.duration) {
     els.fileInfo.textContent += `，${formatClock(state.duration)}`;
   }
@@ -395,6 +442,181 @@ async function decodeAudio(file) {
   await ctx.close();
   return { data: rendered.getChannelData(0).slice(), duration: decoded.duration };
 }
+
+
+// ---------- 波形時間軸：拖字幕塊改時間、防重疊 ----------
+function timelineDuration() {
+  const cueEnd = state.cues.length ? Math.max(...state.cues.map((c) => c.end)) : 0;
+  return Math.max(state.duration || 0, els.video.duration || 0, cueEnd, 1);
+}
+function waveView() {
+  const duration = timelineDuration();
+  const wanted = Number(els.waveWindow?.value) || 60;
+  const span = Math.min(duration, Math.max(5, wanted));
+  if (!state.waveDrag) {
+    const t = els.video.currentTime || 0;
+    if (t < state.waveStart || t > state.waveStart + span * 0.92) {
+      state.waveStart = Math.max(0, Math.min(duration - span, t - span * 0.25));
+    }
+  }
+  state.waveStart = Math.max(0, Math.min(Math.max(0, duration - span), state.waveStart));
+  return { start: state.waveStart, span, duration };
+}
+async function ensureWaveform(file) {
+  if (!file || state.peaksFor === file) { drawWaveform(); return; }
+  if (state.wavePromise && state.peaksFor === file) return state.wavePromise;
+  state.peaksFor = file;
+  state.wavePromise = (async () => {
+    try {
+      const { data, duration } = await decodeAudio(file);
+      if (state.currentFile !== file) return;
+      if (!state.audioData) state.audioData = data;
+      state.duration = duration || state.duration;
+      state.peaks = waveformPeaks(data, 4000);
+    } catch { if (state.currentFile === file) state.peaks = null; }
+    drawWaveform();
+  })();
+  return state.wavePromise;
+}
+function drawWaveform() {
+  const canvas = els.waveform;
+  if (!canvas) return;
+  const width = canvas.clientWidth || 600;
+  const height = 150;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (canvas.width !== Math.round(width * dpr)) { canvas.width = Math.round(width * dpr); canvas.height = height * dpr; }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const { start, span, duration } = waveView();
+  const xOf = (t) => (t - start) / span * width;
+  // 軌道底色：尺規20、影片34、聲音52、字幕44
+  ctx.fillStyle = '#23262c'; ctx.fillRect(0, 0, width, 20);
+  ctx.fillStyle = '#26313d'; ctx.fillRect(0, 20, width, 34);
+  ctx.fillStyle = '#26332a'; ctx.fillRect(0, 54, width, 52);
+  ctx.fillStyle = '#332e22'; ctx.fillRect(0, 106, width, 44);
+  ctx.strokeStyle = '#3d434e';
+  [20, 54, 106].forEach((y) => { ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(width, y + 0.5); ctx.stroke(); });
+  // 尺規
+  ctx.fillStyle = '#9aa3af'; ctx.strokeStyle = '#4a515e'; ctx.font = '11px sans-serif';
+  const tick = span <= 30 ? 5 : span <= 90 ? 10 : span <= 240 ? 30 : 60;
+  for (let t = Math.ceil(start / tick) * tick; t <= start + span; t += tick) {
+    const x = xOf(t);
+    ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, 20); ctx.stroke();
+    ctx.fillText(formatClock(t), x + 3, 14);
+  }
+  // 影片軌：整支素材塊
+  if (duration > 0) {
+    const vx = Math.max(0, xOf(0));
+    const vw = Math.min(width, xOf(duration)) - vx;
+    if (vw > 2) {
+      ctx.fillStyle = '#33506b'; ctx.fillRect(vx, 25, vw, 24);
+      ctx.strokeStyle = '#5b84a8'; ctx.strokeRect(vx + 0.5, 25.5, Math.max(2, vw - 1), 23);
+      ctx.fillStyle = '#cfe6f5'; ctx.font = '11px sans-serif';
+      const name = state.currentFile ? state.currentFile.name : '影片';
+      if (vw > 60) ctx.fillText(name.slice(0, Math.floor(vw / 8)), vx + 6, 41);
+    }
+  }
+  // 聲音軌波形（無音訊時只剩中線，字幕塊仍可拖）
+  if (state.peaks && state.peaks.length) {
+    ctx.strokeStyle = '#7fc98a'; ctx.beginPath();
+    for (let x = 0; x < width; x++) {
+      const t = start + x / width * span;
+      const idx = Math.min(state.peaks.length - 1, Math.max(0, Math.floor(t / duration * state.peaks.length)));
+      const amp = Math.max(0.02, state.peaks[idx]) * 23;
+      ctx.moveTo(x + 0.5, 80 - amp); ctx.lineTo(x + 0.5, 80 + amp);
+    }
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = '#4a5a4e'; ctx.beginPath(); ctx.moveTo(0, 80); ctx.lineTo(width, 80); ctx.stroke();
+  }
+  // 字幕軌字幕塊
+  const active = displayCueAt(state.cues, els.video.currentTime || 0);
+  state.cues.forEach((cue, i) => {
+    if (cue.end < start || cue.start > start + span) return;
+    const x = Math.max(0, xOf(cue.start));
+    const w = Math.max(3, Math.min(width, xOf(cue.end)) - x);
+    const isActive = active && cue.id === active.id;
+    ctx.fillStyle = isActive ? '#2f9e8f' : '#8a6d35';
+    ctx.strokeStyle = isActive ? '#7fe3d2' : '#c9a45c';
+    ctx.fillRect(x, 112, w, 32); ctx.strokeRect(x + 0.5, 112.5, Math.max(2, w - 1), 31);
+    if (w > 26) {
+      ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif';
+      const label = `${i + 1} ${cue.text || ''}`;
+      ctx.fillText(label.slice(0, Math.max(2, Math.floor((w - 8) / 11))), x + 5, 132);
+    }
+  });
+  // 播放頭
+  const px = xOf(els.video.currentTime || 0);
+  if (px >= 0 && px <= width) {
+    ctx.strokeStyle = '#e4572e'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, height); ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#e4572e';
+    ctx.beginPath(); ctx.moveTo(px - 6, 0); ctx.lineTo(px + 6, 0); ctx.lineTo(px, 9); ctx.closePath(); ctx.fill();
+  }
+  els.waveTime.textContent = `${formatClock(els.video.currentTime || 0)} / ${formatClock(duration)}`;
+}
+function waveTimeAt(event) {
+  const rect = els.waveform.getBoundingClientRect();
+  const { start, span } = waveView();
+  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+  return { time: start + ratio * span, x: event.clientX - rect.left, y: event.clientY - rect.top, width: rect.width };
+}
+els.waveWindow.addEventListener('input', drawWaveform);
+els.waveform.addEventListener('pointerdown', (event) => {
+  const { time, x, y, width } = waveTimeAt(event);
+  const { start, span } = waveView();
+  let hit = null;
+  if (y >= 106) {
+    state.cues.forEach((cue, i) => {
+      const x1 = (cue.start - start) / span * width;
+      const x2 = (cue.end - start) / span * width;
+      if (x >= x1 - 4 && x <= x2 + 4) {
+        hit = { index: i, mode: Math.abs(x - x1) <= 8 ? 'start' : Math.abs(x - x2) <= 8 ? 'end' : 'move' };
+      }
+    });
+  }
+  els.waveform.setPointerCapture(event.pointerId);
+  if (hit) {
+    const cue = state.cues[hit.index];
+    state.waveDrag = { ...hit, startTime: time, origStart: cue.start, origEnd: cue.end, moved: false, undoPushed: false };
+  } else {
+    state.waveDrag = { seek: true };
+    if (els.video.src) els.video.currentTime = time;
+    drawWaveform();
+  }
+});
+els.waveform.addEventListener('pointermove', (event) => {
+  const drag = state.waveDrag;
+  if (!drag) return;
+  const { time } = waveTimeAt(event);
+  if (drag.seek) { if (els.video.src) els.video.currentTime = time; drawWaveform(); return; }
+  const cue = state.cues[drag.index];
+  if (!cue) return;
+  const delta = time - drag.startTime;
+  if (Math.abs(delta) > 0.02 && !drag.undoPushed) { pushUndo('拖時間'); drag.undoPushed = true; }
+  if (Math.abs(delta) > 0.02) drag.moved = true;
+  const draft = drag.mode === 'move'
+    ? { start: drag.origStart + delta, end: drag.origEnd + delta }
+    : drag.mode === 'start' ? { start: drag.origStart + delta, end: drag.origEnd }
+    : { start: drag.origStart, end: drag.origEnd + delta };
+  const clamped = clampCueDrag(state.cues, drag.index, drag.mode, draft, timelineDuration());
+  if (clamped) { cue.start = clamped.start; cue.end = clamped.end; }
+  els.currentLabel.textContent = `${drag.index + 1}，${formatClock(cue.start, true)}-${formatClock(cue.end, true)}`;
+  drawWaveform();
+});
+function endWaveDrag() {
+  const drag = state.waveDrag;
+  state.waveDrag = null;
+  if (!drag || drag.seek) return;
+  const cue = state.cues[drag.index];
+  if (!drag.moved && cue && els.video.src) { els.video.currentTime = cue.start; }
+  if (drag.moved) { renderCues(); autosave(); }
+  drawWaveform();
+}
+els.waveform.addEventListener('pointerup', endWaveDrag);
+els.waveform.addEventListener('pointercancel', endWaveDrag);
+window.addEventListener('resize', drawWaveform);
 
 // ---------- 辨識與自動完成 ----------
 function setProgress(text, ratio) {
@@ -469,6 +691,10 @@ async function startTranscription(fromBlock = 0, options = {}) {
   updateBusyButtons();
   const outcomePromise = new Promise((resolve) => { state.jobResolve = resolve; });
   try {
+    if (!state.audioData && state.wavePromise) {
+      progressPhase('讀取中', 0.02);
+      await state.wavePromise.catch(() => {});
+    }
     if (!state.audioData) {
       progressPhase('讀取中', 0.02);
       state.decoding = true;
@@ -476,6 +702,7 @@ async function startTranscription(fromBlock = 0, options = {}) {
         const { data, duration } = await decodeAudio(state.currentFile);
         state.audioData = data;
         state.duration = duration;
+        state.peaks = waveformPeaks(data, 4000); state.peaksFor = state.currentFile; drawWaveform();
       } finally {
         state.decoding = false;
       }
@@ -1138,9 +1365,11 @@ function renderCues() {
   $('btn-export-original-srt').disabled = !(has || state.preTrimCues.length || state.originalCues.length);
   $('btn-export-vtt').disabled = !has;
   $('btn-export-txt').disabled = !has;
+  els.btnExportVideo.disabled = !has || !state.currentFile || state.exportingVideo;
   if (!has) {
     els.cueList.innerHTML = '<p class="empty">無字幕</p>';
     updateBusyButtons();
+    drawWaveform();
     return;
   }
   els.cueList.innerHTML = '';
@@ -1171,6 +1400,9 @@ function renderCues() {
         <textarea rows="2" data-lang="zh">${escapeHtml(cue.text)}</textarea>
         <div class="cue-highlight">${highlightHtml(cue.text)}</div>
         ${translationHtml}
+        ${state.pendingCorrection && state.pendingCorrection.cueId === cue.id
+          ? `<div class="correction-row"><span class="note">${escapeHtml(state.pendingCorrection.rule.from)}→${escapeHtml(state.pendingCorrection.rule.to)}</span><button class="small" data-correction="remember">記住修正</button><button class="small" data-correction="dismiss">不用</button></div>`
+          : ''}
         <div class="cue-actions">
           <button class="small" data-act="jump">跳播</button>
           <button class="small" data-act="loop">循環</button>
@@ -1195,8 +1427,11 @@ function renderCues() {
     });
     textarea.addEventListener('focus', () => { textarea.dataset.before = textarea.value; });
     textarea.addEventListener('change', () => {
+      const before = textarea.dataset.before || cue.text;
       pushUndo('改字');
       cue.text = cleanCueText(textarea.value);
+      const rule = correctionRule(before, cue.text);
+      state.pendingCorrection = rule ? { cueId: cue.id, rule } : null;
       textarea.value = cue.text;
       markTranslationsStale([cue]);
       row.querySelector('.cue-highlight').innerHTML = highlightHtml(cue.text);
@@ -1224,6 +1459,17 @@ function renderCues() {
     row.querySelectorAll('button[data-act]').forEach((btn) => {
       btn.addEventListener('click', () => cueAction(btn.dataset.act, cue, i));
     });
+    row.querySelectorAll('button[data-correction]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.correction === 'remember' && state.pendingCorrection) {
+          els.replaceRules.value = mergeCorrectionRule(els.replaceRules.value, state.pendingCorrection.rule);
+          els.rulesStatus.textContent = '已記住';
+          saveRules();
+        }
+        state.pendingCorrection = null;
+        renderCues(); autosave();
+      });
+    });
     els.cueList.appendChild(row);
     const next = state.cues[i + 1];
     if (next) {
@@ -1244,6 +1490,7 @@ function renderCues() {
     }
   });
   updateBusyButtons();
+  drawWaveform();
 }
 function cueAction(act, cue, i) {
   if (act === 'jump') { els.video.currentTime = cue.start; els.video.play(); }
@@ -1293,23 +1540,33 @@ $('btn-add-cue').addEventListener('click', () => {
 
 // ---------- 預覽同步與快速校對 ----------
 function currentCue() {
-  const t = els.video.currentTime;
-  return state.cues.find((c) => t >= c.start && t < c.end) || null;
+  // 防閃爍：小空檔橋接上一句、最短顯示，SRT時間不變
+  return displayCueAt(state.cues, els.video.currentTime);
 }
-els.video.addEventListener('timeupdate', () => {
+function updateOverlay() {
   const cue = currentCue();
-  els.overlay.textContent = cue
-    ? [toTraditional(cue.text), ...translationTargets().map((lang) => cue.translations?.[lang]).filter(Boolean)].join('\n')
+  const st = subtitleStyle();
+  const text = cue
+    ? [subtitleDisplayText(cue.text, st), ...translationTargets().map((lang) => cue.translations?.[lang]).filter(Boolean)].join('\n')
     : '';
+  if (text !== state.lastOverlayText) {
+    els.overlay.textContent = text;
+    state.lastOverlayText = text;
+  }
   els.currentLabel.textContent = cue ? `${state.cues.indexOf(cue) + 1}，${formatClock(cue.start)}-${formatClock(cue.end)}` : '';
   document.querySelectorAll('.cue-row').forEach((row) => {
-    row.classList.toggle('current', cue && row.dataset.cueId === cue.id);
+    row.classList.toggle('current', Boolean(cue && row.dataset.cueId === cue.id));
   });
+}
+els.video.addEventListener('timeupdate', () => {
+  updateOverlay();
+  drawWaveform();
   if (state.loopCueId) {
     const loop = state.cues.find((c) => c.id === state.loopCueId);
     if (loop && els.video.currentTime >= loop.end) els.video.currentTime = loop.start;
   }
 });
+els.video.addEventListener('seeked', () => { updateOverlay(); drawWaveform(); });
 function jumpRelative(delta) {
   const cue = currentCue();
   let idx = cue ? state.cues.indexOf(cue) + delta : (delta > 0 ? 0 : state.cues.length - 1);
@@ -1618,6 +1875,144 @@ $('btn-export-txt').addEventListener('click', () => {
   download(new Blob(['\ufeff' + cuesToTxt(state.cues)], { type: 'text/plain;charset=utf-8' }), `${baseName()}-逐字稿.txt`);
 });
 
+
+// ---------- 燒字幕匯出影片（即時錄製，約等於影片長度） ----------
+function drawBurnedSubtitle(ctx, canvas, cue, st) {
+  if (!cue) return;
+  const scale = canvas.height / 720;
+  const fontSize = Math.round(st.size * scale * 1.6);
+  const lines = wrapChineseText(subtitleDisplayText(cue.text, st), glossary()).split('\n').filter(Boolean);
+  for (const lang of translationTargets()) {
+    const translated = cue.translations?.[lang];
+    if (translated) lines.push(translated);
+  }
+  if (!lines.length) return;
+  ctx.font = `700 ${fontSize}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  const lineHeight = fontSize * 1.35;
+  let y = canvas.height * st.yRatio - (lines.length - 1) * lineHeight / 2;
+  for (const line of lines) {
+    ctx.strokeStyle = st.outline;
+    ctx.lineWidth = Math.max(3, fontSize / 6);
+    ctx.strokeText(line, canvas.width / 2, y, canvas.width * 0.92);
+    ctx.fillStyle = st.fill;
+    ctx.fillText(line, canvas.width / 2, y, canvas.width * 0.92);
+    y += lineHeight;
+  }
+}
+async function exportBurnedVideo() {
+  if (state.exportingVideo || !state.currentFile || !state.cues.length) return;
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
+    els.videoExportStatus.textContent = '此瀏覽器不支援匯出影片，換Chrome試試';
+    return;
+  }
+  convertAllTraditional();
+  const st = subtitleStyle();
+  const cues = state.cues.map((c) => ({ ...c, text: toTraditional(c.text) }));
+  state.exportingVideo = true;
+  state.cancelVideoExport = false;
+  els.btnExportVideo.disabled = true;
+  els.btnCancelVideo.disabled = false;
+  els.videoExportResult.innerHTML = '';
+  els.videoExportStatus.textContent = '準備中';
+  const sourceUrl = URL.createObjectURL(state.currentFile);
+  const video = document.createElement('video');
+  video.src = sourceUrl;
+  video.playsInline = true;
+  video.preload = 'auto';
+  let audioCtx = null;
+  try {
+    await new Promise((resolve, reject) => {
+      video.onloadedmetadata = resolve;
+      video.onerror = () => reject(new Error('影片讀取失敗'));
+    });
+    const duration = video.duration || timelineDuration();
+    const maxWidth = 1920;
+    const ratio = Math.min(1, maxWidth / (video.videoWidth || 1280));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(2, Math.round((video.videoWidth || 1280) * ratio / 2) * 2);
+    canvas.height = Math.max(2, Math.round((video.videoHeight || 720) * ratio / 2) * 2);
+    const ctx = canvas.getContext('2d');
+    const stream = canvas.captureStream(30);
+    // 原音：WebAudio轉到錄製串流，不從喇叭播出
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const source = audioCtx.createMediaElementSource(video);
+      const dest = audioCtx.createMediaStreamDestination();
+      source.connect(dest);
+      dest.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
+      await audioCtx.resume();
+    } catch { /* 無音軌或不支援時只錄畫面 */ }
+    const mime = pickRecorderMime(RECORDER_MIME_CANDIDATES,
+      (m) => window.MediaRecorder.isTypeSupported(m));
+    const recorder = new MediaRecorder(stream, {
+      ...(mime ? { mimeType: mime } : {}),
+      videoBitsPerSecond: Math.min(12000000, Math.max(2500000, canvas.width * canvas.height * 6)),
+      audioBitsPerSecond: 192000,
+    });
+    const chunks = [];
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+    const startedAt = Date.now();
+    let raf = 0;
+    const draw = () => {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      // 防閃爍顯示選句，只影響燒錄畫面，不改SRT
+      drawBurnedSubtitle(ctx, canvas, displayCueAt(cues, video.currentTime), st);
+      const pct = duration ? Math.min(100, Math.round(video.currentTime / duration * 100)) : 0;
+      const eta = Math.max(0, Math.round(duration - video.currentTime));
+      els.videoExportStatus.textContent = `匯出中 ${pct}% ${formatEta(eta)}，即時錄製`;
+      if (!video.ended && !state.cancelVideoExport) raf = requestAnimationFrame(draw);
+    };
+    recorder.start(1000);
+    await video.play();
+    draw();
+    await new Promise((resolve) => {
+      const check = setInterval(() => {
+        if (video.ended || state.cancelVideoExport) { clearInterval(check); resolve(); }
+      }, 250);
+    });
+    cancelAnimationFrame(raf);
+    video.pause();
+    if (recorder.state !== 'inactive') recorder.stop();
+    await stopped;
+    if (state.cancelVideoExport) {
+      els.videoExportStatus.textContent = '已取消';
+      return;
+    }
+    const type = recorder.mimeType || mime || 'video/webm';
+    const ext = type.includes('mp4') ? 'mp4' : 'webm';
+    const blob = new Blob(chunks, { type });
+    const url = URL.createObjectURL(blob);
+    const filename = `${baseName()}-字幕版.${ext}`;
+    const preview = document.createElement('video');
+    preview.controls = true;
+    preview.playsInline = true;
+    preview.src = url;
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.textContent = `下載${filename}（${(blob.size / 1024 / 1024).toFixed(1)}MB）`;
+    els.videoExportResult.append(preview, link);
+    link.click();
+    els.videoExportStatus.textContent = `完成，${Math.round((Date.now() - startedAt) / 1000)}秒`;
+  } catch (err) {
+    els.videoExportStatus.textContent = `匯出失敗，${err.message || err}`;
+  } finally {
+    state.exportingVideo = false;
+    els.btnCancelVideo.disabled = true;
+    els.btnExportVideo.disabled = !(state.cues.length && state.currentFile);
+    URL.revokeObjectURL(sourceUrl);
+    if (audioCtx) audioCtx.close().catch(() => {});
+  }
+}
+els.btnExportVideo.addEventListener('click', exportBurnedVideo);
+els.btnCancelVideo.addEventListener('click', () => { state.cancelVideoExport = true; });
+
 function renderAll() {
   renderCues();
   renderIssues();
@@ -1627,3 +2022,5 @@ function renderAll() {
   updateBusyButtons();
 }
 renderAll();
+applyOverlayStyle();
+drawWaveform();

@@ -12,6 +12,8 @@ import {
   translationCheckIssues, cuesToBilingualSrt, bilingualSrtDownload,
   normalizeTranslationTargets, naturalSegmentCues, naturalSplitText, wrapChineseText,
   MAX_CHINESE_LINE_CHARS, detectCueGaps, estimateEtaSeconds, formatEta, cuesToTxt, issuesToTxt, chaptersToTxt,
+  waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
+  correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES,
 } from './lib.js';
 
 let passed = 0;
@@ -695,6 +697,60 @@ check('輸出不能簡體，雲端簡體樣本全轉繁體', () => {
   assert.equal(imported[0].text, traditional);
   assert.ok(!/[这个时请点赞订阅转发]/.test(issuesToTxt([{ category: 'format', start: 0, original: simplified, term: '点赞', suggestion: simplified, backTranslation: simplified, statusLabel: '未確認' }])));
   assert.ok(!/[这个时请点赞订阅转发]/.test(chaptersToTxt([{ start: 0, title: simplified }])));
+});
+
+
+
+check('波形拖拉夾在鄰居內不重疊', () => {
+  const cues = [
+    { id: '1', start: 0, end: 2, text: '一' },
+    { id: '2', start: 3, end: 5, text: '二' },
+    { id: '3', start: 6, end: 8, text: '三' },
+  ];
+  assert.deepEqual(clampCueDrag(cues, 1, 'move', { start: 10, end: 12 }, 20), { start: 4, end: 6 });
+  assert.deepEqual(clampCueDrag(cues, 1, 'move', { start: -5, end: -3 }, 20), { start: 2, end: 4 });
+  assert.deepEqual(clampCueDrag(cues, 1, 'start', { start: 4.9, end: 5 }, 20), { start: 4.6, end: 5 });
+  assert.deepEqual(clampCueDrag(cues, 1, 'end', { start: 3, end: 99 }, 20), { start: 3, end: 6 });
+  assert.equal(cues[1].start, 3, '不改原陣列');
+  const peaks = waveformPeaks(new Float32Array([0, 0.5, -1, 0.2]), 2);
+  assert.equal(peaks.length, 2);
+  assert.ok(peaks[1] >= 0.99);
+});
+
+check('字幕防閃爍小空檔橋接、大空檔留白、最短顯示', () => {
+  const cues = [
+    { id: '1', start: 0, end: 2, text: '第一句' },
+    { id: '2', start: 2.4, end: 2.7, text: '短句' },
+    { id: '3', start: 6, end: 8, text: '第三句' },
+  ];
+  assert.equal(displayCueAt(cues, 2.2).id, '1', '0.4秒空檔不閃掉');
+  assert.equal(displayCueAt(cues, 2.5).id, '2');
+  assert.equal(displayCueAt(cues, 3.1).id, '2', '短句至少顯示0.8秒');
+  assert.equal(displayCueAt(cues, 4.5), null, '大空檔留白');
+  assert.equal(displayCueAt(cues, 6.5).id, '3');
+  assert.equal(cues[0].end, 2, '不改SRT時間');
+});
+
+check('燒字幕樣式與無標點、繁體', () => {
+  const st = normalizeSubtitleStyle({ size: 999, position: 'top', color: 'yellow' });
+  assert.equal(st.size, 64);
+  assert.equal(st.fill, '#ffe45c');
+  assert.equal(st.yRatio, 0.1);
+  assert.equal(normalizeSubtitleStyle({ color: 'pink', position: 'x' }).color, 'white');
+  assert.equal(subtitleDisplayText('这是个承诺，点赞订阅。', st), '這是個承諾點讚訂閱');
+  assert.equal(subtitleDisplayText('這是個承諾，點讚訂閱', { noPunctuation: false }), '這是個承諾，點讚訂閱');
+  assert.equal(pickRecorderMime(RECORDER_MIME_CANDIDATES, (m) => m === 'video/webm'), 'video/webm');
+  assert.equal(pickRecorderMime(RECORDER_MIME_CANDIDATES, () => false), '');
+});
+
+check('修正記憶萃取差異並合併規則', () => {
+  assert.deepEqual(correctionRule('把中養承諾拆開', '把終養承諾拆開'),
+    { from: '中養', to: '終養', line: '中養→終養' });
+  assert.equal(correctionRule('同一句', '同一句'), null);
+  assert.equal(correctionRule('', '新句'), null);
+  const merged = mergeCorrectionRule('舊詞→新詞\n中養→錯的', correctionRule('中養承諾', '終養承諾'));
+  assert.equal(merged, '舊詞→新詞\n中養→終養');
+  assert.ok(!/[这个时请点赞订阅转发]/.test(correctionRule('请点赞', '請按讚').line));
 });
 
 

@@ -1759,3 +1759,151 @@ export function bilingualSrtDownload(cues, fileName = '字幕', lang = 'en') {
     lang: target,
   };
 }
+
+// ---------- 波形時間軸、燒字幕樣式、修正記憶、防閃爍顯示 ----------
+export const MIN_CUE_SECONDS = 0.4;
+export const DISPLAY_BRIDGE_GAP_SECONDS = 0.6;
+export const DISPLAY_MIN_SECONDS = 0.8;
+
+export function waveformPeaks(samples, buckets = 2000) {
+  const data = samples || [];
+  const count = Math.max(1, Math.floor(buckets) || 1);
+  const peaks = new Array(count).fill(0);
+  if (!data.length) return peaks;
+  const per = data.length / count;
+  for (let i = 0; i < count; i++) {
+    const from = Math.floor(i * per);
+    const to = Math.max(from + 1, Math.floor((i + 1) * per));
+    let peak = 0;
+    const step = Math.max(1, Math.floor((to - from) / 64));
+    for (let j = from; j < Math.min(to, data.length); j += step) {
+      peak = Math.max(peak, Math.abs(data[j] || 0));
+    }
+    peaks[i] = Math.min(1, peak);
+  }
+  return peaks;
+}
+
+// mode: move | start | end；回傳夾在鄰居與影片範圍內的新時間，不改原陣列
+export function clampCueDrag(cues, index, mode, draft, duration = Infinity) {
+  const list = cues || [];
+  const cue = list[index];
+  if (!cue) return null;
+  const dur = isFinite(duration) && duration > 0 ? duration : Infinity;
+  const prevEnd = index > 0 ? list[index - 1].end : 0;
+  const nextStart = index < list.length - 1 ? list[index + 1].start : dur;
+  let start = Number(draft?.start ?? cue.start);
+  let end = Number(draft?.end ?? cue.end);
+  if (!isFinite(start)) start = cue.start;
+  if (!isFinite(end)) end = cue.end;
+  if (mode === 'move') {
+    const length = Math.max(MIN_CUE_SECONDS, cue.end - cue.start);
+    start = Math.min(Math.max(start, prevEnd), Math.max(prevEnd, nextStart - length));
+    end = start + length;
+  } else if (mode === 'start') {
+    start = Math.min(Math.max(start, prevEnd), end - MIN_CUE_SECONDS);
+    end = Math.min(end, nextStart);
+    if (end - start < MIN_CUE_SECONDS) start = end - MIN_CUE_SECONDS;
+  } else {
+    end = Math.max(Math.min(end, nextStart), start + MIN_CUE_SECONDS);
+    start = Math.max(start, prevEnd);
+    if (end - start < MIN_CUE_SECONDS) end = start + MIN_CUE_SECONDS;
+  }
+  start = Math.max(0, start);
+  if (isFinite(dur)) end = Math.min(end, dur);
+  return { start: Math.round(start * 1000) / 1000, end: Math.round(end * 1000) / 1000 };
+}
+
+// 顯示用選句：小空檔橋接上一句、最短顯示時間，避免一閃一閃；不改字幕本身時間
+export function displayCueAt(cues, time, options = {}) {
+  const bridge = options.bridgeGap ?? DISPLAY_BRIDGE_GAP_SECONDS;
+  const minShow = options.minDuration ?? DISPLAY_MIN_SECONDS;
+  const list = [...(cues || [])].filter((c) => c && c.text && c.text.trim())
+    .sort((a, b) => a.start - b.start);
+  if (!list.length || !isFinite(time)) return null;
+  for (let i = 0; i < list.length; i++) {
+    const cue = list[i];
+    const next = list[i + 1];
+    if (time >= cue.start && time < cue.end) return cue;
+    if (time >= cue.end) {
+      const gapToNext = next ? next.start - cue.end : Infinity;
+      const bridgeUntil = gapToNext <= bridge && next ? next.start : cue.end;
+      const minUntil = Math.min(cue.start + minShow, next ? next.start : Infinity);
+      if (time < Math.max(bridgeUntil, minUntil)) return cue;
+    }
+    if (next && time >= cue.end && time < next.start) return null;
+  }
+  return null;
+}
+
+export const SUBTITLE_COLORS = {
+  white: { fill: '#ffffff', outline: '#000000' },
+  yellow: { fill: '#ffe45c', outline: '#000000' },
+  black: { fill: '#111111', outline: '#ffffff' },
+};
+export function normalizeSubtitleStyle(style = {}) {
+  const size = Math.min(64, Math.max(14, Number(style.size) || 28));
+  const position = ['top', 'middle', 'bottom'].includes(style.position) ? style.position : 'bottom';
+  const color = SUBTITLE_COLORS[style.color] ? style.color : 'white';
+  return {
+    size, position, color,
+    fill: SUBTITLE_COLORS[color].fill,
+    outline: SUBTITLE_COLORS[color].outline,
+    noPunctuation: style.noPunctuation !== false,
+    // 位置換算成畫面高度比例（字幕中心）
+    yRatio: position === 'top' ? 0.1 : position === 'middle' ? 0.5 : 0.9,
+  };
+}
+
+export function stripSubtitlePunctuation(text) {
+  return cleanCueText(text).replace(/[，。、；：！？,.!?;:…「」『』（）()]/g, '').replace(/\s+/g, ' ').trim();
+}
+export function subtitleDisplayText(text, style = {}) {
+  const s = normalizeSubtitleStyle(style);
+  return s.noPunctuation ? stripSubtitlePunctuation(text) : cleanCueText(text);
+}
+
+// 由一次改字萃取可重用的替換規則（只取差異片段，太長不記）
+export function correctionRule(before, after) {
+  const a = cleanCueText(before);
+  const b = cleanCueText(after);
+  if (!a || !b || a === b) return null;
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head
+    && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  // 差異太短時帶左右各一字，避免單字規則誤傷其他句
+  if (Math.min(a.length - tail - head, b.length - tail - head) <= 1) {
+    if (tail > 0) tail--;
+    else if (head > 0) head--;
+  }
+  const from = a.slice(head, a.length - tail).trim();
+  const to = b.slice(head, b.length - tail).trim();
+  if (!from || !to || from === to) return null;
+  if (from.length > 30 || to.length > 30) return null;
+  if (/[→\n]/.test(from + to)) return null;
+  return { from, to, line: `${from}→${to}` };
+}
+
+export function mergeCorrectionRule(existingText, rule) {
+  if (!rule || !rule.from || !rule.to) return String(existingText || '');
+  const lines = String(existingText || '').split('\n').map((l) => l.trim()).filter(Boolean)
+    .filter((l) => {
+      const m = l.split(/→|->|=>/);
+      return !(m.length >= 2 && m[0].trim() === rule.from);
+    });
+  lines.push(rule.line || `${rule.from}→${rule.to}`);
+  return lines.join('\n');
+}
+
+export function pickRecorderMime(candidates, isSupported) {
+  for (const mime of candidates || []) {
+    try { if (isSupported(mime)) return mime; } catch {}
+  }
+  return '';
+}
+export const RECORDER_MIME_CANDIDATES = [
+  'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4',
+  'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
+];

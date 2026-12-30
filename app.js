@@ -36,7 +36,7 @@ const state = {
   undoStack: [], worker: null, audioData: null, nextBlock: 0, totalBlocks: 0,
   transcribing: false, loopCueId: null, fillerPlan: null, replacePlan: null,
   startedAt: 0, completedBlocks: 0, progressKey: '', progressStartedAt: 0,
-  cloudUrl: (() => { try { return localStorage.getItem('ai-subtitle:cloud-url') || ''; } catch { return ''; } })(),
+  cloudUrl: (() => { try { return localStorage.getItem('ai-subtitle:cloud-url') || 'https://ai-subtitle-cloud.yiwen951127.workers.dev'; } catch { return ''; } })(),
   autoRunning: false, autoPaused: false, autoPauseRequested: false, autoNextIndex: 0,
   jobResolve: null, jobAuto: false, cancelRequested: false, decoding: false,
   importedName: '', translating: false, translationPaused: false,

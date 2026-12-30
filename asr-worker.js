@@ -28,7 +28,7 @@ self.onmessage = async (event) => {
   if (msg.type !== 'transcribe') return;
   const { model, audio, blockSeconds = 120, startBlock = 0, wordTimestamps = false } = msg;
   try {
-    self.postMessage({ type: 'status', text: '載入辨識模型中，第一次會下載模型並存進瀏覽器快取' });
+    self.postMessage({ type: 'status', text: '載入模型' });
     await loadModel(model);
     const rate = 16000;
     const totalBlocks = Math.ceil(audio.length / (blockSeconds * rate));

@@ -3,7 +3,7 @@ import {
   cuesToSrt, cuesToVtt, cuesToTxt, parseSrt, parseTxtTranscript,
   normalizeCues, parseGlossary, highlightSegments,
   fillerPreview, cleanFillersFromText, detectIssues, ISSUE_CATEGORY_LABELS,
-  trimPreview, applyTrim, TRIM_LEVELS,
+  trimPreview, applyTrim,
   issuesToTxt, chapterCandidates, chaptersToTxt, wordsToCues,
 } from './lib.js';
 
@@ -118,20 +118,20 @@ function pushUndo(label) {
   state.undoStack.push({ label, cues: JSON.parse(JSON.stringify(state.cues)) });
   if (state.undoStack.length > 50) state.undoStack.shift();
   els.btnUndo.disabled = false;
-  els.btnUndo.textContent = `復原上一步（${label}）`;
+  els.btnUndo.textContent = '復原';
 }
 els.btnUndo.addEventListener('click', () => {
   const last = state.undoStack.pop();
   if (!last) return;
   state.cues = last.cues;
   els.btnUndo.disabled = state.undoStack.length === 0;
-  els.btnUndo.textContent = state.undoStack.length ? `復原上一步（${state.undoStack[state.undoStack.length - 1].label}）` : '復原上一步';
+  els.btnUndo.textContent = '復原';
   renderAll();
   autosave();
 });
 els.btnRestore.addEventListener('click', () => {
   if (!state.originalCues.length) return;
-  pushUndo('還原辨識原稿前');
+  pushUndo('還原');
   state.cues = JSON.parse(JSON.stringify(state.originalCues));
   renderAll(); autosave();
 });
@@ -164,9 +164,7 @@ function selectFile(file) {
   els.btnContinue.disabled = true;
   renderFileQueue();
   const restored = restoreSaved();
-  els.fileInfo.textContent = restored
-    ? `已選「${file.name}」，並接回上次自動存檔的字幕${state.cues.length}句，可直接校對或重新辨識`
-    : `已選「${file.name}」，按開始辨識，影片不會上傳到任何伺服器`;
+  els.fileInfo.textContent = restored ? `${file.name}，${state.cues.length}句` : file.name;
   renderAll();
   if (restored && state.cues.length) openWorkSteps();
   else setCurrentStep(1);
@@ -174,8 +172,7 @@ function selectFile(file) {
 els.video.addEventListener('loadedmetadata', () => {
   state.duration = els.video.duration || 0;
   if (state.currentFile && state.duration) {
-    const mins = state.duration / 60;
-    els.fileInfo.textContent += `，片長${formatClock(state.duration)}${mins > 20 ? '，超過20分鐘會分段辨識，等待時間較長，請保持頁面開啟' : mins >= 10 ? '，屬於10到20分鐘課程影片，會分段辨識並顯示進度' : ''}`;
+    els.fileInfo.textContent += `，${formatClock(state.duration)}`;
   }
 });
 
@@ -209,7 +206,7 @@ function startWorker() {
     els.btnCancel.disabled = true;
     els.btnTranscribe.disabled = false;
     els.btnContinue.disabled = state.nextBlock > 0;
-    setProgress(`辨識中斷：${e.message || '模型載入失敗，請確認網路後再試，已完成段落有保留'}`, null);
+    setProgress(`失敗：${e.message || '模型載入失敗'}`, null);
   };
 }
 async function startTranscription(fromBlock = 0) {
@@ -221,7 +218,7 @@ async function startTranscription(fromBlock = 0) {
   state.startedAt = Date.now();
   try {
     if (!state.audioData) {
-      setProgress('讀取影片音軌中，檔案只在本機處理', 0.02);
+      setProgress('讀取中', 0.02);
       const { data, duration } = await decodeAudio(state.currentFile);
       state.audioData = data;
       state.duration = duration;
@@ -230,7 +227,7 @@ async function startTranscription(fromBlock = 0) {
     state.transcribing = false;
     els.btnTranscribe.disabled = false;
     els.btnCancel.disabled = true;
-    setProgress(`讀不到這支影片的音軌，可能是格式不支援，請換MP4、MOV、WebM、MP3或WAV再試（${err.message}）`, null);
+    setProgress(`讀取失敗：${err.message}`, null);
     return;
   }
   if (fromBlock === 0) {
@@ -258,7 +255,7 @@ els.btnCancel.addEventListener('click', () => {
   els.btnCancel.disabled = true;
   els.btnTranscribe.disabled = false;
   els.btnContinue.disabled = !(state.nextBlock > 0 && state.nextBlock < state.totalBlocks);
-  setProgress(`已中斷辨識，已完成${state.completedBlocks}段、${state.cues.length}句有保留，可按從中斷處繼續，不用整支重跑`, null);
+  setProgress(`已中斷，${state.cues.length}句`, null);
   finishCues(false);
 });
 
@@ -266,16 +263,16 @@ function onWorkerMessage(event) {
   const msg = event.data;
   if (msg.type === 'status') setProgress(msg.text, 0.05);
   else if (msg.type === 'model-progress') {
-    setProgress(`第一次下載辨識模型中 ${msg.file.split('/').pop()}，已下載${(msg.loaded / 1024 / 1024).toFixed(0)}MB，下載完會存進瀏覽器快取，之後不用重抓`, 0.05 + 0.1 * (msg.progress / 100 || 0));
+    setProgress(`下載模型 ${(msg.loaded / 1024 / 1024).toFixed(0)}MB`, 0.05 + 0.1 * (msg.progress / 100 || 0));
   } else if (msg.type === 'model-ready') {
-    setProgress('模型載入完成，開始分段辨識', 0.15);
+    setProgress('辨識中', 0.15);
   } else if (msg.type === 'block-start') {
     state.totalBlocks = msg.totalBlocks;
     state.nextBlock = msg.block;
     const elapsed = (Date.now() - state.startedAt) / 1000;
     const doneRatio = msg.block / msg.totalBlocks;
     const eta = doneRatio > 0 ? Math.round(elapsed / doneRatio - elapsed) : null;
-    setProgress(`辨識第${msg.block + 1}段，共${msg.totalBlocks}段，這段是${formatClock(msg.fromSec)}到${formatClock(msg.toSec)}${eta ? `，預估還要約${Math.max(1, Math.round(eta / 60))}分鐘` : ''}，請保持頁面開啟`, 0.15 + 0.85 * doneRatio);
+    setProgress(`${msg.block + 1}/${msg.totalBlocks}段${eta ? `，約${Math.max(1, Math.round(eta / 60))}分鐘` : ''}`, 0.15 + 0.85 * doneRatio);
   } else if (msg.type === 'block-done') {
     state.completedBlocks = msg.block + 1;
     state.nextBlock = msg.block + 1;
@@ -287,7 +284,7 @@ function onWorkerMessage(event) {
     if (state.cues.length) { openStep('step-proof'); setCurrentStep(2); }
     renderCues();
     autosave();
-    setProgress(`已完成${msg.block + 1}段，共${msg.totalBlocks}段，目前${state.cues.length}句字幕`, 0.15 + 0.85 * ((msg.block + 1) / msg.totalBlocks));
+    setProgress(`${msg.block + 1}/${msg.totalBlocks}段，${state.cues.length}句`, 0.15 + 0.85 * ((msg.block + 1) / msg.totalBlocks));
   } else if (msg.type === 'done') {
     state.transcribing = false;
     els.btnCancel.disabled = true;
@@ -295,13 +292,13 @@ function onWorkerMessage(event) {
     els.btnContinue.disabled = true;
     finishCues(true);
     const mins = ((Date.now() - state.startedAt) / 60000).toFixed(1);
-    setProgress(`辨識完成，共${state.cues.length}句，耗時約${mins}分鐘，校對與後面確認已展開`, 1);
+    setProgress(`完成，${state.cues.length}句，${mins}分鐘`, 1);
   } else if (msg.type === 'error') {
     state.transcribing = false;
     els.btnCancel.disabled = true;
     els.btnTranscribe.disabled = false;
     els.btnContinue.disabled = state.nextBlock > 0;
-    setProgress(`辨識失敗：${msg.message}，已完成段落有保留，可按從中斷處繼續，若一直失敗請改用快速模型或換瀏覽器`, null);
+    setProgress(`失敗：${msg.message}`, null);
     finishCues(false);
   }
 }
@@ -321,11 +318,11 @@ els.importInput.addEventListener('change', async () => {
   const file = els.importInput.files[0];
   if (!file) return;
   const text = await file.text();
-  pushUndo('匯入字幕前');
+  pushUndo('匯入');
   state.cues = file.name.toLowerCase().endsWith('.srt') ? parseSrt(text) : parseTxtTranscript(text);
   state.originalCues = JSON.parse(JSON.stringify(state.cues));
   els.btnRestore.disabled = false;
-  setProgress(`已匯入${state.cues.length}句字幕，可直接校對與產生確認清單`, 1);
+  setProgress(`已匯入${state.cues.length}句`, 1);
   renderAll(); autosave();
   if (state.cues.length) openWorkSteps();
 });
@@ -345,7 +342,7 @@ function renderCues() {
   $('btn-export-vtt').disabled = !has;
   $('btn-export-txt').disabled = !has;
   if (!has) {
-    els.cueList.innerHTML = '<p class="empty">還沒有字幕，先在上面選影片開始辨識，或匯入SRT、TXT</p>';
+    els.cueList.innerHTML = '<p class="empty">無字幕</p>';
     return;
   }
   els.cueList.innerHTML = '';
@@ -356,18 +353,18 @@ function renderCues() {
     row.innerHTML = `
       <div class="cue-index">${i + 1}</div>
       <div class="cue-times">
-        <input aria-label="開始時間" value="${formatClock(cue.start, true)}">
-        <input aria-label="結束時間" value="${formatClock(cue.end, true)}">
+        <input aria-label="開始" value="${formatClock(cue.start, true)}">
+        <input aria-label="結束" value="${formatClock(cue.end, true)}">
       </div>
       <div class="cue-main">
         <textarea rows="2">${cue.text.replace(/</g, '&lt;')}</textarea>
         <div class="cue-highlight">${highlightHtml(cue.text)}</div>
         <div class="cue-actions">
           <button class="small" data-act="jump">跳播</button>
-          <button class="small" data-act="loop">循環這句</button>
+          <button class="small" data-act="loop">循環</button>
           <button class="small" data-act="split">拆句</button>
-          <button class="small" data-act="merge-prev">合併上一句</button>
-          <button class="small" data-act="merge-next">合併下一句</button>
+          <button class="small" data-act="merge-prev">合併上</button>
+          <button class="small" data-act="merge-next">合併下</button>
           <button class="small" data-act="delete">刪除</button>
         </div>
       </div>`;
@@ -385,7 +382,7 @@ function renderCues() {
     });
     textarea.addEventListener('focus', () => { textarea.dataset.before = textarea.value; });
     textarea.addEventListener('change', () => {
-      pushUndo('改字幕文字');
+      pushUndo('改字');
       cue.text = cleanCueText(textarea.value);
       textarea.value = cue.text;
       row.querySelector('.cue-highlight').innerHTML = highlightHtml(cue.text);
@@ -414,25 +411,25 @@ function cueAction(act, cue, i) {
     state.cues.splice(i + 1, 0, second);
     renderAll(); autosave();
   } else if (act === 'merge-prev' && i > 0) {
-    pushUndo('合併上一句');
+    pushUndo('合併上');
     state.cues[i - 1].text = cleanCueText(state.cues[i - 1].text + '，' + cue.text);
     state.cues[i - 1].end = cue.end;
     state.cues.splice(i, 1);
     renderAll(); autosave();
   } else if (act === 'merge-next' && i < state.cues.length - 1) {
-    pushUndo('合併下一句');
+    pushUndo('合併下');
     cue.text = cleanCueText(cue.text + '，' + state.cues[i + 1].text);
     cue.end = state.cues[i + 1].end;
     state.cues.splice(i + 1, 1);
     renderAll(); autosave();
   } else if (act === 'delete') {
-    pushUndo('刪除一句');
+    pushUndo('刪除');
     state.cues.splice(i, 1);
     renderAll(); autosave();
   }
 }
 $('btn-add-cue').addEventListener('click', () => {
-  pushUndo('新增一句');
+  pushUndo('新增');
   const t = els.video.currentTime || (state.cues.length ? state.cues[state.cues.length - 1].end : 0);
   state.cues.push({ id: uid(), start: t, end: t + 3, text: '' });
   state.cues.sort((a, b) => a.start - b.start);
@@ -447,7 +444,7 @@ function currentCue() {
 els.video.addEventListener('timeupdate', () => {
   const cue = currentCue();
   els.overlay.textContent = cue ? cue.text : '';
-  els.currentLabel.textContent = cue ? `目前第${state.cues.indexOf(cue) + 1}句，${formatClock(cue.start)}到${formatClock(cue.end)}` : '';
+  els.currentLabel.textContent = cue ? `${state.cues.indexOf(cue) + 1}，${formatClock(cue.start)}-${formatClock(cue.end)}` : '';
   document.querySelectorAll('.cue-row').forEach((row) => {
     row.classList.toggle('current', cue && row.dataset.cueId === cue.id);
   });
@@ -468,19 +465,19 @@ $('btn-loop-cue').addEventListener('click', () => {
   const cue = currentCue() || state.cues[0];
   if (!cue) return;
   state.loopCueId = state.loopCueId === cue.id ? null : cue.id;
-  $('btn-loop-cue').textContent = state.loopCueId ? '停止循環' : '循環目前句';
+  $('btn-loop-cue').textContent = state.loopCueId ? '停循環' : '循環';
   if (state.loopCueId) { els.video.currentTime = cue.start; els.video.play(); }
 });
 $('btn-slow').addEventListener('click', () => {
   els.video.playbackRate = els.video.playbackRate === 0.75 ? 1 : 0.75;
-  $('btn-slow').textContent = els.video.playbackRate === 0.75 ? '回到正常速度' : '0.75倍慢速';
+  $('btn-slow').textContent = els.video.playbackRate === 0.75 ? '1倍' : '0.75倍';
 });
 
 // ---------- 全文搜尋與批次取代 ----------
 $('btn-replace-preview').addEventListener('click', () => {
   const from = els.search.value.trim();
   const to = els.replace.value.trim();
-  if (!from) { els.replaceInfo.textContent = '先輸入要搜尋的詞'; return; }
+  if (!from) { els.replaceInfo.textContent = '輸入搜尋'; return; }
   let count = 0;
   const affected = [];
   for (const cue of state.cues) {
@@ -489,43 +486,41 @@ $('btn-replace-preview').addEventListener('click', () => {
   }
   if (!count) { els.replaceInfo.textContent = `找不到「${from}」`; state.replacePlan = null; return; }
   state.replacePlan = { from, to, count };
-  els.replaceInfo.innerHTML = `找到${count}處，分布在${affected.length}句，確定把「${from}」全部改成「${to}」嗎 <button class="small" id="btn-replace-confirm">確認全部取代</button>`;
+  els.replaceInfo.innerHTML = `${count}處 <button class="small" id="btn-replace-confirm">確認</button>`;
   $('btn-replace-confirm').addEventListener('click', () => {
-    pushUndo('批次取代');
+    pushUndo('取代');
     for (const cue of state.cues) cue.text = cleanCueText(cue.text.split(from).join(to));
-    els.replaceInfo.textContent = `已取代${count}處，可用復原上一步還原`;
+    els.replaceInfo.textContent = `已取代${count}處`;
     state.replacePlan = null;
     renderAll(); autosave();
   });
 });
 
-// ---------- 廢話精簡（只刪字幕文字，不剪聲音） ----------
+// ---------- 刪嗯啊（只刪字幕文字，不剪聲音） ----------
 function selectedTrimLevel() {
-  return document.querySelector('input[name="trim-level"]:checked')?.value || 'concise';
+  return 'conservative';
 }
 $('btn-filler-preview').addEventListener('click', () => {
   const level = selectedTrimLevel();
   state.fillerPlan = trimPreview(state.cues, level, glossary());
   const plan = state.fillerPlan;
   if (!plan.items.length) {
-    els.fillerPreview.innerHTML = '<p class="note">沒有偵測到可精簡的廢話</p>';
+    els.fillerPreview.innerHTML = '<p class="note">無</p>';
     els.btnFillerApply.disabled = true;
     return;
   }
-  const wholeNote = plan.wholeSentenceCount
-    ? `，另有整句候選${plan.wholeSentenceCount}句，只會列進後面確認逐項決定，不一鍵全刪` : '';
   els.fillerPreview.innerHTML =
-    `<p><strong>${TRIM_LEVELS[level].label}預覽：刪${plan.wordCount}個詞、影響${plan.sentenceCount}句、字數少${plan.charSaved}字</strong>${wholeNote}，只刪字幕文字不剪聲音</p>` +
-    plan.items.slice(0, 30).map((a) => `<div class="preview-item"><span class="issue-time">${formatClock(a.start)}｜${a.label}${a.wholeSentence ? '（逐項確認）' : ''}</span><br><span class="before">刪前：${a.original}</span><br><span class="after">刪後：${a.after || '（整句刪除候選）'}</span></div>`).join('') +
-    (plan.items.length > 30 ? `<p class="note">只顯示前30項，實際${plan.items.length}項，完整清單在後面確認</p>` : '');
+    `<p><strong>刪${plan.wordCount}詞，${plan.sentenceCount}句</strong></p>` +
+    plan.items.slice(0, 30).map((a) => `<div class="preview-item"><span class="issue-time">${formatClock(a.start)}</span><br><span class="before">${a.original}</span><br><span class="after">${a.after}</span></div>`).join('') +
+    (plan.items.length > 30 ? `<p class="note">共${plan.items.length}項</p>` : '');
   els.btnFillerApply.disabled = plan.autoItems.length === 0;
 });
 els.btnFillerApply.addEventListener('click', () => {
   if (!state.fillerPlan) return;
-  pushUndo('廢話精簡');
+  pushUndo('刪嗯啊');
   if (!state.preTrimCues.length) state.preTrimCues = JSON.parse(JSON.stringify(state.cues));
   state.cues = applyTrim(state.cues, state.fillerPlan);
-  els.fillerPreview.innerHTML = `<p class="note">已精簡，字數少${state.fillerPlan.charSaved}字，整句候選未自動刪，可復原或還原原稿，原話版與精簡版SRT都能下載</p>`;
+  els.fillerPreview.innerHTML = '<p class="note">已刪</p>';
   state.fillerPlan = null;
   els.btnFillerApply.disabled = true;
   renderAll(); autosave();
@@ -533,12 +528,12 @@ els.btnFillerApply.addEventListener('click', () => {
 
 // ---------- 後段集中確認清單 ----------
 const STATUS_LABELS = {
-  pending: '尚未確認', keep: '保留原話', applied: '已改成建議', custom: '已自己修改',
-  teacher: '需老師確認', cut: '建議剪掉或重錄',
+  pending: '未確認', keep: '已保留', applied: '已修改', custom: '已修改',
+  teacher: '待老師', cut: '剪掉重錄',
 };
 $('btn-detect-issues').addEventListener('click', () => {
   setCurrentStep(3);
-  if (!state.cues.length) { els.issuesSummary.textContent = '先產生或匯入字幕'; return; }
+  if (!state.cues.length) { els.issuesSummary.textContent = '無字幕'; return; }
   const previous = new Map(state.issues.map((i) => [`${i.category}|${i.cueId}|${i.term}`, i.status]));
   state.issues = detectIssues(state.cues, glossary());
   for (const issue of state.issues) {
@@ -550,12 +545,12 @@ $('btn-detect-issues').addEventListener('click', () => {
 function renderIssues() {
   els.btnExportIssues.disabled = state.issues.length === 0;
   if (!state.issues.length) {
-    els.issueList.innerHTML = '<p class="empty">尚未產生確認清單，字幕完成後按產生確認清單，專有名詞、疑似口誤、贅詞與品質問題會集中列在這裡</p>';
+    els.issueList.innerHTML = '';
     els.issuesSummary.textContent = '';
     return;
   }
   const pending = state.issues.filter((i) => i.status === 'pending').length;
-  els.issuesSummary.textContent = `共${state.issues.length}項，尚未確認${pending}項，這些是規則候選標記，不是確定判斷`;
+  els.issuesSummary.textContent = `${state.issues.length}項，未確認${pending}項`;
   els.issueList.innerHTML = '';
   let currentCategory = '';
   for (const issue of state.issues) {
@@ -571,19 +566,19 @@ function renderIssues() {
     item.innerHTML = `
       <div class="issue-head">
         <button class="small" data-act="jump">${formatClock(issue.start)}跳播</button>
-        ${issue.term ? `<span>標示詞：<strong>${issue.term}</strong></span>` : ''}
+        ${issue.term ? `<span><strong>${issue.term}</strong></span>` : ''}
         <span class="issue-status">${STATUS_LABELS[issue.status]}</span>
       </div>
       <p class="issue-original">${(cue ? cue.text : issue.original).replace(/</g, '&lt;')}</p>
-      ${issue.suggestion ? `<p class="issue-meta">建議改法：${issue.suggestion.replace(/</g, '&lt;')}</p>` : ''}
+      ${issue.suggestion ? `<p class="issue-meta">→${issue.suggestion.replace(/</g, '&lt;')}</p>` : ''}
       <p class="issue-meta">${issue.reason}</p>
       <div class="issue-actions">
-        <button class="small" data-act="keep">保留原話</button>
-        ${issue.suggestion || issue.action === 'delete-cue' ? `<button class="small" data-act="apply">${issue.action === 'delete-cue' ? '刪除整句' : '改成建議'}</button>` : ''}
-        <input type="text" placeholder="自己修改成這一句" value="">
-        <button class="small" data-act="custom">套用自己修改</button>
-        <button class="small" data-act="teacher">需老師確認</button>
-        <button class="small" data-act="cut">建議剪掉或重錄</button>
+        <button class="small" data-act="keep">保留</button>
+        ${issue.suggestion || issue.action === 'delete-cue' ? `<button class="small" data-act="apply">${issue.action === 'delete-cue' ? '刪整句' : '改建議'}</button>` : ''}
+        <input type="text" placeholder="修改" value="">
+        <button class="small" data-act="custom">套用</button>
+        <button class="small" data-act="teacher">老師確認</button>
+        <button class="small" data-act="cut">剪掉重錄</button>
       </div>`;
     item.querySelectorAll('button[data-act]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -593,7 +588,7 @@ function renderIssues() {
         else if (act === 'teacher') issue.status = 'teacher';
         else if (act === 'cut') issue.status = 'cut';
         else if (act === 'apply' && cue && (issue.suggestion || issue.action === 'delete-cue')) {
-          pushUndo(issue.action === 'delete-cue' ? '確認清單刪除整句' : '確認清單改成建議');
+          pushUndo('確認');
           if (!state.preTrimCues.length) state.preTrimCues = JSON.parse(JSON.stringify(state.cues));
           if (issue.action === 'delete-cue') state.cues = state.cues.filter((c) => c.id !== cue.id);
           else cue.text = cleanCueText(issue.suggestion);
@@ -602,7 +597,7 @@ function renderIssues() {
         } else if (act === 'custom' && cue) {
           const value = item.querySelector('input[type="text"]').value.trim();
           if (!value) return;
-          pushUndo('確認清單自己修改');
+          pushUndo('確認');
           cue.text = cleanCueText(value);
           issue.status = 'custom';
           renderCues();
@@ -626,7 +621,7 @@ $('btn-chapters').addEventListener('click', () => {
 });
 function renderChapters() {
   els.btnExportChapters.disabled = state.chapters.length === 0;
-  els.chapterList.innerHTML = state.chapters.length ? '' : '<p class="empty">尚未產生章節候選</p>';
+  els.chapterList.innerHTML = '';
   for (const chapter of state.chapters) {
     const row = document.createElement('div');
     row.className = 'chapter-row';
@@ -660,15 +655,15 @@ $('btn-export-srt').addEventListener('click', () => {
   setCurrentStep(4);
   // UTF-8 with BOM：開頭加 \ufeff，Windows與摩課師後台讀中文不亂碼
   const blob = new Blob(['\ufeff' + cuesToSrt(state.cues)], { type: 'text/plain;charset=utf-8' });
-  download(blob, `${baseName()}-精簡版字幕.srt`);
-  els.exportNote.textContent = `已下載精簡版SRT，共${state.cues.length}句，UTF-8 with BOM`;
+  download(blob, `${baseName()}-字幕.srt`);
+  els.exportNote.textContent = `已下載，${state.cues.length}句`;
 });
 $('btn-export-original-srt').addEventListener('click', () => {
   setCurrentStep(4);
   const source = state.preTrimCues.length ? state.preTrimCues : (state.originalCues.length ? state.originalCues : state.cues);
   const blob = new Blob(['\ufeff' + cuesToSrt(source)], { type: 'text/plain;charset=utf-8' });
-  download(blob, `${baseName()}-原話版字幕.srt`);
-  els.exportNote.textContent = `已下載原話版SRT，共${source.length}句，UTF-8 with BOM`;
+  download(blob, `${baseName()}-原話.srt`);
+  els.exportNote.textContent = `已下載，${source.length}句`;
 });
 $('btn-export-vtt').addEventListener('click', () => {
   download(new Blob(['\ufeff' + cuesToVtt(state.cues)], { type: 'text/plain;charset=utf-8' }), `${baseName()}-字幕.vtt`);

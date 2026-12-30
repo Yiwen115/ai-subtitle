@@ -277,8 +277,8 @@ const TERM_PATTERNS = [
   { type: '書名', re: /《[^》]{1,30}》/g },
   { type: '年份', re: /(?:19|20)\d{2}\s*年/g },
   { type: '數字', re: /\d+(?:[.,]\d+)?\s*(?:%|％|元|分鐘|小時|天|週|個月|年|次|人|個|學分|分|秒)?/g },
-  { type: '英文術語', re: /[A-Za-z][A-Za-z0-9]*(?:\s[A-Za-z][A-Za-z0-9]*){0,3}/g },
-  { type: '中文數字', re: /[一二三四五六七八九十百千萬]+(?:年|月|日|天|週|分鐘|小時|次|人|個|學分|分|秒|元)/g },
+  { type: '英文', re: /[A-Za-z][A-Za-z0-9]*(?:\s[A-Za-z][A-Za-z0-9]*){0,3}/g },
+  { type: '數字', re: /[一二三四五六七八九十百千萬]+(?:年|月|日|天|週|分鐘|小時|次|人|個|學分|分|秒|元)/g },
 ];
 
 // 回傳標示片段：[{text, mark: null|'glossary'|'term', label}]
@@ -287,7 +287,7 @@ export function highlightSegments(text, glossary = []) {
   for (const term of glossary) {
     let idx = text.indexOf(term);
     while (idx >= 0) {
-      spans.push({ start: idx, end: idx + term.length, mark: 'glossary', label: '詞庫專有名詞' });
+      spans.push({ start: idx, end: idx + term.length, mark: 'glossary', label: '詞庫' });
       idx = text.indexOf(term, idx + term.length);
     }
   }
@@ -350,9 +350,9 @@ export function glossaryNearMisses(text, glossary = []) {
 
 // ---------- 贅詞清理 ----------
 export const FILLER_CATEGORIES = {
-  interjection: { label: '語氣贅詞（嗯、啊、呃、欸、喔）', words: ['嗯', '啊', '呃', '欸', '喔', '哦', '唔', 'ㄣ', 'ㄚ'] },
-  repeat: { label: '重複詞（講兩次的詞）', words: [] },
-  connector: { label: '句首口語連接詞（那個、然後、就是說）', words: ['那個', '然後', '就是說', '就是', '其實就是'] },
+  interjection: { label: '嗯啊', words: ['嗯', '啊', '呃', '欸', '喔', '哦', '唔', 'ㄣ', 'ㄚ'] },
+  repeat: { label: '重複', words: [] },
+  connector: { label: '口語', words: ['那個', '然後', '就是說', '就是', '其實就是'] },
 };
 
 export function cleanFillersFromText(text, categories = ['interjection']) {
@@ -435,7 +435,7 @@ export function detectIssues(cues, glossary = []) {
     for (const hit of glossaryNearMisses(text, glossary)) {
       push('term', cue, {
         term: hit.found, suggestion: text.replace(hit.found, hit.suggestion),
-        reason: `句中的「${hit.found}」與詞庫正確寫法「${hit.suggestion}」只差${hit.distance}個字，可能是AI同音聽錯，也可能是老師真的這樣講，請聽原音確認`,
+        reason: `疑AI同音聽錯`,
       });
     }
     // 專有名詞、數字、年份、英文術語：標示確認，不代表有錯
@@ -444,56 +444,56 @@ export function detectIssues(cues, glossary = []) {
     if (checkTerms.length) {
       push('term-check', cue, {
         term: checkTerms.map((s) => s.text).join('、'),
-        reason: `這句有${[...new Set(checkTerms.map((s) => s.label))].join('、')}，專有名詞與數字最容易同音聽錯，請對照課程資料確認寫法`,
+        reason: [...new Set(checkTerms.map((s) => s.label))].join('、'),
       });
     }
 
     // 疑似老師口誤：自己改口
     for (const marker of SELF_CORRECTION) {
       if (text.includes(marker)) {
-        push('slip', cue, { term: marker, reason: `出現「${marker}」，老師可能講到一半自己改口，請確認要保留哪一種說法，或標記建議剪掉重錄` });
+        push('slip', cue, { term: marker, reason: '疑改口' });
         break;
       }
     }
     // 句子突然中斷：以連接詞或未完成語氣結尾，下一句又重新開始
     if (/(因為|所以|但是|然後|就是|那個|如果|而且|或是|還有)$/.test(text) && i < cues.length - 1) {
-      push('slip', cue, { reason: '這句在連接詞處突然停住，下一句又重新講，可能是講到一半中斷或重講，請聽原音確認' });
+      push('slip', cue, { reason: '疑中斷' });
     }
     // 重複：同一句內詞彙重複，或與下一句開頭重複
     const repeatMatch = text.match(/([\u4e00-\u9fff]{2,4})\1/);
     if (repeatMatch) {
-      push('filler', cue, { term: repeatMatch[0], reason: `「${repeatMatch[1]}」連續講了兩次，可能是口頭重複，可保留原話或在贅詞清理時一併處理` });
+      push('filler', cue, { term: repeatMatch[0], reason: '重複' });
     }
     const next = cues[i + 1];
     if (next && text.length >= 6 && next.text.startsWith(text.slice(0, 6))) {
-      push('slip', cue, { reason: '這句和下一句開頭相同，可能是講到一半重講一次，請確認保留哪一句' });
+      push('slip', cue, { reason: '疑重講' });
     }
 
     // 贅詞與長停頓
     const fillerCount = (text.match(/[嗯啊呃欸喔]/g) || []).length;
     if (fillerCount >= 2) {
-      push('filler', cue, { term: `語氣詞${fillerCount}個`, reason: '這句嗯啊等語氣詞比較多，可用一鍵清理刪除字幕文字，影片聲音不會被剪掉' });
+      push('filler', cue, { term: `嗯啊${fillerCount}個`, reason: '嗯啊多' });
     }
     if (next && next.start - cue.end > 2.5) {
-      push('filler', cue, { reason: `這句之後停頓約${(next.start - cue.end).toFixed(1)}秒，可能是長停頓或段落切換，可標記建議剪掉或當章節起點` });
+      push('filler', cue, { reason: `停頓${(next.start - cue.end).toFixed(1)}秒` });
     }
 
     // 字幕品質
-    if (!text.trim()) push('quality', cue, { reason: '空白字幕，建議刪除或補上文字' });
-    if (text.length > 28) push('quality', cue, { reason: `單句${text.length}字太長，觀眾來不及看，建議拆句` });
-    if (dur > 0 && dur < 0.8) push('quality', cue, { reason: `顯示時間只有${dur.toFixed(1)}秒太短，建議合併或延長時間` });
-    if (dur > 8) push('quality', cue, { reason: `顯示時間${dur.toFixed(1)}秒太久，建議拆句或縮短` });
-    if (dur > 0 && text.length / dur > 12) push('quality', cue, { reason: `閱讀速度約每秒${(text.length / dur).toFixed(0)}字太快，建議拆句或延長時間` });
-    if (next && cue.end > next.start) push('quality', cue, { reason: '與下一句時間重疊，建議調整結束時間' });
+    if (!text.trim()) push('quality', cue, { reason: '空白' });
+    if (text.length > 28) push('quality', cue, { reason: `${text.length}字，太長` });
+    if (dur > 0 && dur < 0.8) push('quality', cue, { reason: `${dur.toFixed(1)}秒，太短` });
+    if (dur > 8) push('quality', cue, { reason: `${dur.toFixed(1)}秒，太久` });
+    if (dur > 0 && text.length / dur > 12) push('quality', cue, { reason: `每秒${(text.length / dur).toFixed(0)}字，太快` });
+    if (next && cue.end > next.start) push('quality', cue, { reason: '時間重疊' });
 
     // 數字、標點、繁體不一致
-    if (/。/.test(text)) push('format', cue, { suggestion: cleanCueText(text), reason: '字幕裡有句號，依你的偏好改成逗號或去掉' });
+    if (/。/.test(text)) push('format', cue, { suggestion: cleanCueText(text), reason: '句號' });
     const simplified = [...text].filter((ch) => SIMPLIFIED_CHARS.includes(ch));
     if (simplified.length) {
-      push('format', cue, { term: [...new Set(simplified)].join(''), reason: '這句可能還留有簡體字，請確認是否改成繁體寫法' });
+      push('format', cue, { term: [...new Set(simplified)].join(''), reason: '疑簡體' });
     }
     if (/\d/.test(text) && /[一二三四五六七八九十]+(?:年|月|天|次|人|個|分鐘|小時)/.test(text)) {
-      push('format', cue, { reason: '同一句同時用阿拉伯數字與中文數字，建議統一寫法，數字本身請對照原意確認' });
+      push('format', cue, { reason: '數字寫法不一' });
     }
   });
 
@@ -510,21 +510,21 @@ export function detectIssues(cues, glossary = []) {
       if (numHits[a].unit === numHits[b].unit && numHits[a].value !== numHits[b].value) {
         push('slip', numHits[b].cue, {
           term: numHits[b].raw,
-          reason: `附近先講「${numHits[a].raw}」後講「${numHits[b].raw}」，數字前後不一致，可能是老師口誤，也可能是本來就在講不同事情，請確認`,
+          reason: `數字不一：${numHits[a].raw}／${numHits[b].raw}`,
         });
         break;
       }
     }
   }
 
-  // 廢話精簡候選集中列在後面，強力整句只標記逐項確認
+  // 刪嗯啊候選集中列在後面，強力整句只標記逐項確認
   for (const item of trimPreview(cues, 'strong', glossary).items) {
     const cue = cues.find((c) => c.id === item.cueId);
     if (!cue) continue;
     push('trim', cue, {
       term: item.label, suggestion: item.wholeSentence ? '' : item.after,
       action: item.wholeSentence ? 'delete-cue' : (item.after ? 'replace' : 'delete-cue'),
-      reason: `${item.reason}${item.wholeSentence ? '，整句刪除必須逐項確認，不會一鍵全刪' : ''}`,
+      reason: item.reason,
     });
   }
   const order = { term: 0, slip: 1, 'term-check': 2, trim: 3, filler: 4, quality: 5, format: 6 };
@@ -532,26 +532,26 @@ export function detectIssues(cues, glossary = []) {
 }
 
 export const ISSUE_CATEGORY_LABELS = {
-  term: '疑似專有名詞錯誤（多半是AI同音聽錯）',
-  slip: '疑似老師口誤（需要聽原音判斷）',
-  'term-check': '專有名詞與數字確認',
-  trim: '廢話精簡候選（整句刪除逐項確認）',
-  filler: '贅詞、重複與長停頓',
-  quality: '字幕品質檢查',
-  format: '數字、標點與繁體用字',
+  term: '專有名詞',
+  slip: '疑似口誤',
+  'term-check': '數字確認',
+  trim: '重複句',
+  filler: '嗯啊停頓',
+  quality: '字幕品質',
+  format: '格式',
 };
 
 export function issuesToTxt(issues, fileName = '') {
-  const lines = [`確認清單${fileName ? `：${fileName}` : ''}`, '以下都是系統規則標記的候選，不是確定判斷，請聽原音後再決定', ''];
+  const lines = [`確認清單${fileName ? `：${fileName}` : ''}`, ''];
   let current = '';
   for (const issue of issues) {
     const label = ISSUE_CATEGORY_LABELS[issue.category] || issue.category;
     if (label !== current) { lines.push(`【${label}】`); current = label; }
-    lines.push(`${formatClock(issue.start)}｜原句：${issue.original}`);
-    if (issue.term) lines.push(`　標示詞：${issue.term}`);
-    if (issue.suggestion) lines.push(`　建議改法：${issue.suggestion}`);
-    lines.push(`　理由：${issue.reason}`);
-    lines.push(`　處理狀態：${issue.statusLabel || '尚未確認'}`);
+    lines.push(`${formatClock(issue.start)}｜${issue.original}`);
+    if (issue.term) lines.push(`　${issue.term}`);
+    if (issue.suggestion) lines.push(`　→${issue.suggestion}`);
+    if (issue.reason) lines.push(`　${issue.reason}`);
+    lines.push(`　${issue.statusLabel || '未確認'}`);
     lines.push('');
   }
   return lines.join('\n');
@@ -568,7 +568,7 @@ export function chapterCandidates(cues) {
       chapters.push({
         id: uid('chapter'), start: cue.start,
         title: cue.text.slice(0, 24),
-        reason: i === 0 ? '影片開頭' : longGap ? `前方停頓約${(cue.start - prev.end).toFixed(1)}秒` : '段落開頭詞',
+        reason: i === 0 ? '開頭' : longGap ? `停頓${(cue.start - prev.end).toFixed(1)}秒` : '段落',
       });
     }
   });
@@ -603,11 +603,11 @@ export function wordsToCues(words, maxChars = 24, pauseSec = 0.7) {
   return cues;
 }
 
-// ---------- 廢話精簡（只刪字幕文字，不剪影片聲音） ----------
+// ---------- 刪嗯啊（只刪字幕文字，不剪影片聲音） ----------
 export const TRIM_LEVELS = {
-  conservative: { label: '保守', desc: '只刪嗯啊呃欸與重複詞' },
-  concise: { label: '精簡', desc: '再刪句首口語、對不對等贅句與重講前半句' },
-  strong: { label: '強力精簡', desc: '再標記整句重複與離題候選，整句逐項確認' },
+  conservative: { label: '保守', desc: '' },
+  concise: { label: '精簡', desc: '' },
+  strong: { label: '強力', desc: '' },
 };
 
 const NEGATION_WORDS = ['沒有', '不要', '不能', '不是', '不會', '不可', '不該', '沒', '未', '無', '別', '勿', '不'];
@@ -709,12 +709,12 @@ export function trimText(text, level = 'conservative', glossary = []) {
 }
 
 const TRIM_CATEGORY_LABELS = {
-  filler: '語氣贅詞', connector: '句首口語', tag: '口語贅句', restart: '講到一半重講',
-  'duplicate-sentence': '整句重複', paraphrase: '同一意思連講兩次', 'off-topic': '明顯離題閒聊候選',
+  filler: '嗯啊', connector: '口語', tag: '口語', restart: '重講',
+  'duplicate-sentence': '整句重複', paraphrase: '意思重複', 'off-topic': '疑離題',
 };
 export { TRIM_CATEGORY_LABELS };
 
-// 廢話預覽：items逐項列出，autoApply=false的是強力整句候選，必須逐項確認
+// 刪除預覽：items逐項列出，autoApply=false的是強力整句候選，必須逐項確認
 export function trimPreview(cues, level = 'conservative', glossary = []) {
   const items = [];
   let wordCount = 0;
@@ -733,7 +733,7 @@ export function trimPreview(cues, level = 'conservative', glossary = []) {
         items.push({
           cueId: cues[i].id, start: cues[i].start, original: a, after: '',
           category: 'restart', label: TRIM_CATEGORY_LABELS.restart,
-          reason: '這句講到一半，下一句從頭重講完整版，建議刪掉前半句',
+          reason: '重講',
           wholeSentence: false, autoApply: true, removedWords: [a],
         });
         wordCount += 1;
@@ -751,7 +751,7 @@ export function trimPreview(cues, level = 'conservative', glossary = []) {
       items.push({
         cueId: cue.id, start: cue.start, original: cleanCueText(cue.text), after,
         category: cats[0], label: cats.map((c) => TRIM_CATEGORY_LABELS[c] || c).join('、'),
-        reason: `可刪${removed.map((r) => r.word).join('、')}，只刪字幕文字不剪聲音`,
+        reason: `刪${removed.map((r) => r.word).join('、')}`,
         wholeSentence: false, autoApply: true, removedWords: removed.map((r) => r.word),
       });
       wordCount += removed.reduce((sum, r) => sum + (r.count || 1), 0);
@@ -777,7 +777,7 @@ export function trimPreview(cues, level = 'conservative', glossary = []) {
           items.push({
             cueId: cue.id, start: cue.start, original: text, after: '',
             category: 'duplicate-sentence', label: TRIM_CATEGORY_LABELS['duplicate-sentence'],
-            reason: `與${formatClock(cues[j].start)}那句幾乎整句重複，建議逐項確認後刪除這一句`,
+            reason: `同${formatClock(cues[j].start)}`,
             wholeSentence: true, autoApply: false, removedWords: [text],
           });
           flagged = true;
@@ -785,7 +785,7 @@ export function trimPreview(cues, level = 'conservative', glossary = []) {
           items.push({
             cueId: cue.id, start: cue.start, original: text, after: '',
             category: 'paraphrase', label: TRIM_CATEGORY_LABELS.paraphrase,
-            reason: `與${formatClock(cues[j].start)}那句意思高度重疊，可能是同一意思連講兩次，逐項確認後再決定刪不刪`,
+            reason: `同${formatClock(cues[j].start)}`,
             wholeSentence: true, autoApply: false, removedWords: [text],
           });
           flagged = true;
@@ -798,7 +798,7 @@ export function trimPreview(cues, level = 'conservative', glossary = []) {
           items.push({
             cueId: cue.id, start: cue.start, original: text, after: '',
             category: 'off-topic', label: TRIM_CATEGORY_LABELS['off-topic'],
-            reason: `出現「${marker}」，可能是離題閒聊，逐項確認後再決定刪不刪`,
+            reason: `疑離題：${marker}`,
             wholeSentence: true, autoApply: false, removedWords: [text],
           });
         }

@@ -3,46 +3,43 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI字幕｜摩課師課程影片</title>
+<title>AI字幕</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header class="masthead">
-  <p class="kicker">摩課師課程影片</p>
   <h1>AI字幕</h1>
-  <p class="lede">選老師影棚影片，AI在本機轉成字幕，校對後下載SRT</p>
 </header>
 
-<nav class="steps" aria-label="製作步驟">
+<nav class="steps" aria-label="步驟">
   <ol>
     <li><a href="#step-upload" data-step-link="1" aria-current="step"><span>1</span>選影片</a></li>
-    <li><a href="#step-proof" data-step-link="2"><span>2</span>校對字幕</a></li>
-    <li><a href="#step-review" data-step-link="3"><span>3</span>後面確認</a></li>
+    <li><a href="#step-proof" data-step-link="2"><span>2</span>校對</a></li>
+    <li><a href="#step-review" data-step-link="3"><span>3</span>確認</a></li>
     <li><a href="#step-export" data-step-link="4"><span>4</span>匯出</a></li>
   </ol>
 </nav>
 
 <main>
-  <!-- 1 選影片：第一眼只做三件事 -->
   <section id="step-upload" class="section">
     <div class="start-grid">
       <div>
-        <label class="field-label" for="file-input">1、選影片</label>
+        <label class="field-label" for="file-input">選影片</label>
         <input id="file-input" type="file" accept="video/*,audio/*" multiple>
         <div id="file-queue" class="file-queue"></div>
-        <p id="file-info" class="note">10到20分鐘課程影片為主，可一次選多支逐支處理</p>
+        <p id="file-info" class="note"></p>
       </div>
       <div>
-        <label class="field-label" for="model-select">2、辨識模型</label>
+        <label class="field-label" for="model-select">模型</label>
         <select id="model-select">
-          <option value="Xenova/whisper-small" selected>準確版，第一次下載約250MB</option>
-          <option value="Xenova/whisper-base">快速版，第一次下載約80MB，錯字較多</option>
-          <option value="Xenova/whisper-small|word">精準時間版，時間最準但慢約一倍</option>
+          <option value="Xenova/whisper-small" selected>準確版</option>
+          <option value="Xenova/whisper-base">快速版</option>
+          <option value="Xenova/whisper-small|word">精準時間版</option>
         </select>
-        <button id="btn-transcribe" class="primary big" disabled>3、開始辨識</button>
+        <button id="btn-transcribe" class="primary big" disabled>開始辨識</button>
         <div class="button-row small-row">
-          <button id="btn-cancel" class="quiet" disabled>中斷辨識</button>
-          <button id="btn-continue" class="quiet" disabled>從中斷處繼續</button>
+          <button id="btn-cancel" class="quiet" disabled>中斷</button>
+          <button id="btn-continue" class="quiet" disabled>繼續</button>
         </div>
       </div>
     </div>
@@ -50,34 +47,22 @@
     <div class="progress-track" aria-hidden="true"><div id="progress-bar"></div></div>
 
     <details class="fold">
-      <summary>進階：專有名詞詞庫、匯入舊字幕</summary>
+      <summary>進階</summary>
       <div class="fold-body two-col">
         <div>
-          <label class="field-label" for="glossary-input">專有名詞詞庫，一行一個正確寫法</label>
-          <textarea id="glossary-input" rows="6" placeholder="例如&#10;書法e動&#10;文字的生命律動&#10;摩課師"></textarea>
-          <p class="note">詞庫存在這台瀏覽器，下一支沿用，近似寫法會列進後面確認清單</p>
+          <label class="field-label" for="glossary-input">詞庫</label>
+          <textarea id="glossary-input" rows="6" placeholder="一行一個"></textarea>
         </div>
         <div>
-          <label class="field-label" for="import-input">匯入既有字幕SRT、TXT逐字稿</label>
+          <label class="field-label" for="import-input">匯入字幕</label>
           <input id="import-input" type="file" accept=".srt,.txt">
-          <p class="note">已有字幕稿時可跳過辨識，直接校對</p>
         </div>
-      </div>
-    </details>
-
-    <details class="fold">
-      <summary>使用前知道</summary>
-      <div class="fold-body facts">
-        <p><strong>檔案去向</strong>影片不離開這台電腦，辨識在瀏覽器裡跑，第一次下載免費模型後存進快取，之後不用重抓</p>
-        <p><strong>等待時間</strong>20分鐘影片可能等數分鐘到數十分鐘，看電腦效能，會分段顯示進度，中斷後已完成段落保留</p>
-        <p><strong>準確率</strong>影棚單人清楚錄音通常不錯，但不能保證100%，專有名詞、數字與同音字最容易錯，後面有集中確認清單</p>
       </div>
     </details>
   </section>
 
-  <!-- 2 校對：辨識完成後展開 -->
   <details id="step-proof" class="section step-details">
-    <summary><span class="step-no">2</span>校對字幕<span class="summary-hint">辨識完成後展開</span></summary>
+    <summary><span class="step-no">2</span>校對</summary>
     <div class="proof-grid">
       <div class="proof-media">
         <div class="preview-wrap">
@@ -86,106 +71,83 @@
         </div>
         <div class="button-row toolbar-main">
           <button id="btn-prev-cue">上一句</button>
-          <button id="btn-loop-cue">循環目前句</button>
-          <button id="btn-slow">0.75倍慢速</button>
+          <button id="btn-loop-cue">循環</button>
+          <button id="btn-slow">0.75倍</button>
           <button id="btn-next-cue">下一句</button>
         </div>
         <p id="current-cue-label" class="note"></p>
-
-        <details class="fold">
-          <summary>廢話精簡</summary>
-          <div class="fold-body">
-            <div class="check-list" role="radiogroup" aria-label="精簡強度">
-              <label><input type="radio" name="trim-level" value="conservative">保守，只刪嗯啊呃欸與重複詞</label>
-              <label><input type="radio" name="trim-level" value="concise" checked>精簡，再刪句首口語、對不對等贅句與重講前半句</label>
-              <label><input type="radio" name="trim-level" value="strong">強力精簡，再標記整句重複與離題候選，整句逐項確認</label>
-            </div>
-            <div class="button-row">
-              <button id="btn-filler-preview">預覽精簡</button>
-              <button id="btn-filler-apply" class="primary" disabled>確認精簡</button>
-            </div>
-            <div id="filler-preview" class="preview-list"></div>
-          </div>
-        </details>
+        <div class="button-row">
+          <button id="btn-filler-preview">刪嗯啊</button>
+          <button id="btn-filler-apply" class="primary" disabled>確認刪除</button>
+        </div>
+        <div id="filler-preview" class="preview-list"></div>
       </div>
 
       <div class="proof-editor">
         <div class="button-row toolbar-main">
-          <button id="btn-undo" disabled>復原上一步</button>
-          <span class="note">點每句的跳播對時間，專有名詞與數字會在句下標示</span>
+          <button id="btn-undo" disabled>復原</button>
         </div>
         <details class="fold">
-          <summary>更多操作：搜尋取代、新增一句、還原原稿</summary>
+          <summary>更多</summary>
           <div class="fold-body">
             <div class="search-box">
-              <input id="search-input" type="search" placeholder="全文搜尋">
-              <input id="replace-input" type="text" placeholder="取代成">
-              <button id="btn-replace-preview">批次取代</button>
+              <input id="search-input" type="search" placeholder="搜尋">
+              <input id="replace-input" type="text" placeholder="取代">
+              <button id="btn-replace-preview">取代</button>
             </div>
             <p id="replace-info" class="note"></p>
             <div class="button-row">
               <button id="btn-add-cue">新增一句</button>
-              <button id="btn-restore-original" disabled>還原辨識原稿</button>
+              <button id="btn-restore-original" disabled>還原原稿</button>
             </div>
-            <p id="autosave-note" class="note">編輯自動存在這台瀏覽器，重新整理後重新選同一支影片即可接回</p>
           </div>
         </details>
         <div id="cue-list" class="cue-list">
-          <p class="empty">還沒有字幕，先選影片開始辨識，或在進階裡匯入SRT、TXT</p>
+          <p class="empty">無字幕</p>
         </div>
       </div>
     </div>
   </details>
 
-  <!-- 3 後面確認 -->
   <details id="step-review" class="section step-details">
-    <summary><span class="step-no">3</span>後面確認<span class="summary-hint">專有名詞與疑似口誤集中在這裡</span></summary>
-    <p class="lede-small">字幕先完整產生，這裡一次確認疑似專有名詞錯誤、疑似老師口誤、贅詞停頓與字幕品質，未確認前不自動改，改字幕也不能修正影片聲音本身的口誤</p>
+    <summary><span class="step-no">3</span>確認</summary>
     <div class="button-row">
-      <button id="btn-detect-issues" class="primary">產生確認清單</button>
-      <button id="btn-export-issues" disabled>匯出清單給老師確認</button>
+      <button id="btn-detect-issues" class="primary">產生清單</button>
+      <button id="btn-export-issues" disabled>匯出清單</button>
       <span id="issues-summary" class="note"></span>
     </div>
     <div id="issue-list" class="issue-list"></div>
 
     <details class="fold">
-      <summary>進階：章節時間戳候選</summary>
+      <summary>進階</summary>
       <div class="fold-body">
-        <p class="note">依長停頓與段落開頭切候選時間，不是AI理解主題，標題請改成課程段落名稱</p>
         <div class="button-row">
-          <button id="btn-chapters">產生章節候選</button>
-          <button id="btn-export-chapters" disabled>匯出章節時間戳</button>
+          <button id="btn-chapters">產生章節</button>
+          <button id="btn-export-chapters" disabled>匯出章節</button>
         </div>
         <div id="chapter-list" class="chapter-list"></div>
       </div>
     </details>
   </details>
 
-  <!-- 4 匯出 -->
   <details id="step-export" class="section step-details">
-    <summary><span class="step-no">4</span>匯出<span class="summary-hint">主要交付SRT</span></summary>
+    <summary><span class="step-no">4</span>匯出</summary>
     <div class="button-row">
-      <button id="btn-export-srt" class="primary big" disabled>下載精簡版SRT</button>
-      <button id="btn-export-original-srt" class="big" disabled>下載原話版SRT</button>
+      <button id="btn-export-srt" class="primary big" disabled>下載SRT</button>
     </div>
-    <p class="note">皆UTF-8 with BOM</p>
     <p id="export-note" class="note"></p>
     <details class="fold">
-      <summary>進階：其他格式</summary>
+      <summary>進階</summary>
       <div class="fold-body">
         <div class="button-row">
-          <button id="btn-export-vtt" disabled>下載VTT</button>
-          <button id="btn-export-txt" disabled>下載TXT逐字稿</button>
+          <button id="btn-export-original-srt" disabled>原話SRT</button>
+          <button id="btn-export-vtt" disabled>VTT</button>
+          <button id="btn-export-txt" disabled>TXT</button>
         </div>
-        <p class="note">中英雙語與燒錄字幕MP4列第二版，第一版不做</p>
       </div>
     </details>
   </details>
 </main>
-
-<footer>
-  <p>免費本機辨識，沒有付費額度，代價是第一次下載模型與等待時間</p>
-</footer>
 
 <script type="module" src="app.js"></script>
 </body>

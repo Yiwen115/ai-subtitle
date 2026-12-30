@@ -28,6 +28,8 @@
         <input id="file-input" type="file" accept="video/*,audio/*" multiple>
         <div id="file-queue" class="file-queue"></div>
         <p id="file-info" class="note"></p>
+        <label class="field-label import-label" for="import-input">匯入字幕</label>
+        <input id="import-input" type="file" accept=".srt,.txt">
       </div>
       <div>
         <label class="field-label" for="model-select">模型</label>
@@ -36,7 +38,13 @@
           <option value="Xenova/whisper-base">快速版</option>
           <option value="Xenova/whisper-small|word">精準時間版</option>
         </select>
+        <div class="language-row" aria-label="字幕語言">
+          <label><input type="checkbox" checked disabled>中文</label>
+          <label><input id="lang-en" type="checkbox" value="en">中英</label>
+          <label><input id="lang-th" type="checkbox" value="th">中泰</label>
+        </div>
         <button id="btn-auto" class="primary big" disabled>自動完成</button>
+        <button id="btn-translate" class="big" disabled>產生翻譯</button>
         <div class="button-row small-row">
           <button id="btn-transcribe" class="quiet" disabled>開始辨識</button>
           <button id="btn-cancel" class="quiet" disabled>中斷</button>
@@ -53,10 +61,6 @@
         <div>
           <label class="field-label" for="glossary-input">詞庫</label>
           <textarea id="glossary-input" rows="6" placeholder="一行一個"></textarea>
-        </div>
-        <div>
-          <label class="field-label" for="import-input">匯入字幕</label>
-          <input id="import-input" type="file" accept=".srt,.txt">
         </div>
         <div>
           <label class="field-label" for="delete-words-input">刪除詞</label>
@@ -100,6 +104,7 @@
       <div class="proof-editor">
         <div class="button-row toolbar-main">
           <button id="btn-undo" disabled>復原</button>
+          <button id="btn-retranslate-all" disabled>全部重翻</button>
         </div>
         <details class="fold">
           <summary>更多</summary>
@@ -147,7 +152,9 @@
   <details id="step-export" class="section step-details">
     <summary><span class="step-no">4</span>匯出</summary>
     <div class="button-row">
-      <button id="btn-export-srt" class="primary big" disabled>下載SRT</button>
+      <button id="btn-export-srt" class="primary big" disabled>中文SRT</button>
+      <button id="btn-export-en-srt" class="big" disabled>中英SRT</button>
+      <button id="btn-export-th-srt" class="big" disabled>中泰SRT</button>
     </div>
     <div id="export-list" class="button-row"></div>
     <p id="export-note" class="note"></p>

@@ -6,6 +6,9 @@ import {
   DEFAULT_DELETE_WORDS, parseUserRules, userRulesPreview, applyUserRules,
   issuesToTxt, chapterCandidates, chaptersToTxt, wordsToCues,
   autoProcessCues, srtDownload, formatAutoProgress, runAutoQueue,
+  parseGlossaryEntries, normalizeTranslationTargets, TRANSLATION_LANGUAGES,
+  translateCues, translationCheckIssues, bilingualSrtDownload,
+  validateTranslation, cleanTranslationText,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -14,7 +17,8 @@ const els = {
   model: $('model-select'), glossary: $('glossary-input'), importInput: $('import-input'),
   deleteWords: $('delete-words-input'), replaceRules: $('replace-rules-input'),
   btnSaveRules: $('btn-save-rules'), btnClearRules: $('btn-clear-rules'), rulesStatus: $('rules-status'),
-  btnAuto: $('btn-auto'), btnTranscribe: $('btn-transcribe'), btnCancel: $('btn-cancel'), btnContinue: $('btn-continue'),
+  btnAuto: $('btn-auto'), btnTranslate: $('btn-translate'), langEn: $('lang-en'), langTh: $('lang-th'),
+  btnTranscribe: $('btn-transcribe'), btnCancel: $('btn-cancel'), btnContinue: $('btn-continue'),
   progressText: $('progress-text'), progressBar: $('progress-bar'),
   video: $('video'), overlay: $('subtitle-overlay'), currentLabel: $('current-cue-label'),
   cueList: $('cue-list'), search: $('search-input'), replace: $('replace-input'),
@@ -33,6 +37,9 @@ const state = {
   startedAt: 0, completedBlocks: 0,
   autoRunning: false, autoPaused: false, autoPauseRequested: false, autoNextIndex: 0,
   jobResolve: null, jobAuto: false, cancelRequested: false, decoding: false,
+  importedName: '', translating: false, translationPaused: false,
+  translationWorker: null, translationPending: new Map(), translationSeq: 0,
+  chromeTranslators: new Map(),
 };
 
 // ---------- 步驟導覽與區塊展開 ----------
@@ -80,13 +87,14 @@ function toTraditional(text) {
 
 // ---------- 自動存檔 ----------
 function storageKey() {
-  if (!state.currentFile) return null;
-  return `ai-subtitle:${state.currentFile.name}:${state.currentFile.size}`;
+  if (state.currentFile) return `ai-subtitle:${state.currentFile.name}:${state.currentFile.size}`;
+  if (state.importedName) return `ai-subtitle:import:${state.importedName}`;
+  return null;
 }
 function blankResult(file) {
   return {
     file, status: '待處理', cues: [], originalCues: [], preTrimCues: [],
-    issues: [], chapters: [], nextBlock: 0, totalBlocks: 0, error: '', deletedCount: 0, replacedCount: 0,
+    issues: [], chapters: [], nextBlock: 0, totalBlocks: 0, error: '', deletedCount: 0, replacedCount: 0, translationFailed: 0, translationCheck: 0,
   };
 }
 function currentResult() {
@@ -173,7 +181,51 @@ els.btnClearRules.addEventListener('click', () => {
 });
 
 function glossary() { return parseGlossary(els.glossary.value); }
+function glossaryEntries() { return parseGlossaryEntries(els.glossary.value); }
 function userRules() { return parseUserRules(els.deleteWords.value, els.replaceRules.value); }
+function translationTargets() {
+  return normalizeTranslationTargets([
+    els.langEn.checked ? 'en' : '',
+    els.langTh.checked ? 'th' : '',
+  ]);
+}
+try {
+  const savedTargets = normalizeTranslationTargets(JSON.parse(localStorage.getItem('ai-subtitle:translation-targets') || '[]'));
+  els.langEn.checked = savedTargets.includes('en');
+  els.langTh.checked = savedTargets.includes('th');
+} catch {}
+for (const input of [els.langEn, els.langTh]) {
+  input.addEventListener('change', () => {
+    try { localStorage.setItem('ai-subtitle:translation-targets', JSON.stringify(translationTargets())); } catch {}
+    refreshTranslationIssues();
+    renderAll();
+    updateBusyButtons();
+    autosave();
+  });
+}
+function markTranslationsStale(cues = state.cues) {
+  for (const cue of cues || []) {
+    cue.translationStatus = cue.translationStatus || {};
+    for (const lang of Object.keys(cue.translations || {})) {
+      if (cue.translations[lang]) cue.translationStatus[lang] = 'stale';
+    }
+  }
+}
+function refreshTranslationIssues() {
+  const previous = new Map(state.issues
+    .filter((issue) => issue.category === 'translation')
+    .map((issue) => [`${issue.cueId}|${issue.lang}|${issue.reason}`, issue.status]));
+  const fresh = translationCheckIssues(state.cues, translationTargets(), glossaryEntries());
+  for (const issue of fresh) {
+    const old = previous.get(`${issue.cueId}|${issue.lang}|${issue.reason}`);
+    if (old) issue.status = old;
+  }
+  state.issues = [
+    ...state.issues.filter((issue) => issue.category !== 'translation'),
+    ...fresh,
+  ];
+  return fresh;
+}
 
 // ---------- 復原 ----------
 function pushUndo(label) {
@@ -186,6 +238,7 @@ els.btnUndo.addEventListener('click', () => {
   const last = state.undoStack.pop();
   if (!last) return;
   state.cues = last.cues;
+  refreshTranslationIssues();
   els.btnUndo.disabled = state.undoStack.length === 0;
   els.btnUndo.textContent = '復原';
   renderAll();
@@ -230,9 +283,17 @@ function renderFileQueue() {
     if (result.status === '完成' && result.cues.length) {
       const dl = document.createElement('button');
       dl.className = 'small';
-      dl.textContent = 'SRT';
+      dl.textContent = '中文SRT';
       dl.addEventListener('click', () => downloadResultSrt(result));
       row.appendChild(dl);
+      for (const lang of ['en', 'th']) {
+        if (!result.cues.some((cue) => cue.translations?.[lang])) continue;
+        const bilingual = document.createElement('button');
+        bilingual.className = 'small';
+        bilingual.textContent = `${TRANSLATION_LANGUAGES[lang].pairLabel}SRT`;
+        bilingual.addEventListener('click', () => downloadResultSrt(result, lang));
+        row.appendChild(bilingual);
+      }
     }
     els.fileQueue.appendChild(row);
   });
@@ -241,7 +302,14 @@ function selectFile(file, index = state.files.indexOf(file)) {
   const sameFile = state.currentFile === file && state.currentIndex === index;
   state.currentFile = file;
   state.currentIndex = index;
+  state.importedName = '';
   const result = currentResult();
+  const importedCues = !sameFile && state.importedName && state.cues.length && !(result && result.cues.length)
+    ? {
+      cues: state.cues, originalCues: state.originalCues, preTrimCues: state.preTrimCues,
+      issues: state.issues, chapters: state.chapters,
+    }
+    : null;
   if (!sameFile) {
     state.audioData = null;
     state.cues = [];
@@ -261,7 +329,7 @@ function selectFile(file, index = state.files.indexOf(file)) {
     els.video.src = state.objectUrl;
   }
   const busy = state.autoRunning || state.transcribing;
-  els.btnAuto.disabled = busy || !state.files.length;
+  els.btnAuto.disabled = busy || !(state.files.length || state.cues.length);
   els.btnTranscribe.disabled = busy;
   els.btnContinue.disabled = busy || !(state.autoPaused || (state.nextBlock > 0 && state.nextBlock < state.totalBlocks));
   let restored = false;
@@ -272,6 +340,14 @@ function selectFile(file, index = state.files.indexOf(file)) {
     state.issues = result.issues || [];
     state.chapters = result.chapters || [];
     restored = true;
+  } else if (importedCues) {
+    state.cues = importedCues.cues;
+    state.originalCues = importedCues.originalCues;
+    state.preTrimCues = importedCues.preTrimCues;
+    state.issues = importedCues.issues;
+    state.chapters = importedCues.chapters;
+    restored = true;
+    syncCurrentResult('完成');
   } else if (!sameFile) {
     restored = restoreSaved();
     if (restored) syncCurrentResult(state.cues.length ? '完成' : undefined);
@@ -323,13 +399,18 @@ function progressPhase(phase, ratio = null, block = null, totalBlocks = null) {
   setProgress(text, ratio);
 }
 function updateBusyButtons() {
-  const busy = state.autoRunning || state.transcribing;
-  els.btnAuto.disabled = busy || !state.files.length;
+  const busy = state.autoRunning || state.transcribing || state.translating;
+  els.btnAuto.disabled = busy || !(state.files.length || state.cues.length);
+  els.btnTranslate.disabled = busy || !state.cues.length || !translationTargets().length;
+  $('btn-retranslate-all').disabled = busy || !state.cues.length || !translationTargets().length;
   els.btnTranscribe.disabled = busy || !state.currentFile;
   els.btnCancel.disabled = !busy;
-  els.btnContinue.disabled = busy || !(state.autoPaused || (state.nextBlock > 0 && state.nextBlock < state.totalBlocks));
+  els.btnContinue.disabled = busy || !(state.autoPaused || state.translationPaused || (state.nextBlock > 0 && state.nextBlock < state.totalBlocks));
   els.fileInput.disabled = busy;
+  els.importInput.disabled = busy;
   els.model.disabled = busy;
+  els.langEn.disabled = busy;
+  els.langTh.disabled = busy;
 }
 function resolveJob(outcome) {
   const resolve = state.jobResolve;
@@ -415,6 +496,7 @@ async function startTranscription(fromBlock = 0, options = {}) {
 els.btnTranscribe.addEventListener('click', () => { startTranscription(0); });
 els.btnContinue.addEventListener('click', () => {
   if (state.autoPaused) runAuto(state.autoNextIndex);
+  else if (state.translationPaused) translateCurrent();
   else startTranscription(state.nextBlock);
 });
 els.btnCancel.addEventListener('click', () => {
@@ -423,6 +505,12 @@ els.btnCancel.addEventListener('click', () => {
   if (state.decoding) {
     progressPhase('已中斷', null);
     return;
+  }
+  if (state.translating && state.translationWorker) {
+    state.translationWorker.terminate();
+    state.translationWorker = null;
+    for (const pending of state.translationPending.values()) pending.reject(new Error('已中斷'));
+    state.translationPending.clear();
   }
   if (state.worker) state.worker.terminate();
   state.worker = null;
@@ -491,9 +579,197 @@ function finishCues(complete, status) {
   if (state.cues.length && !state.autoRunning) openWorkSteps();
 }
 
+// ---------- 免費翻譯：Chrome內建優先，否則瀏覽器端模型 ----------
+async function chromeTranslate(text, source, target) {
+  if (!('Translator' in self) || !self.Translator?.availability || !self.Translator?.create) {
+    throw new Error('Chrome Translator不可用');
+  }
+  const options = {
+    sourceLanguage: source === 'zh' ? 'zh-Hant' : source,
+    targetLanguage: target === 'zh' ? 'zh-Hant' : target,
+  };
+  const availability = await self.Translator.availability(options);
+  if (availability === 'unavailable') throw new Error('Chrome不支援此語言');
+  const key = `${options.sourceLanguage}>${options.targetLanguage}`;
+  if (!state.chromeTranslators.has(key)) {
+    const creating = self.Translator.create({
+      ...options,
+      monitor(monitor) {
+        monitor.addEventListener('downloadprogress', (event) => {
+          progressPhase('下載翻譯', Math.min(1, Math.max(0, event.loaded || 0)));
+        });
+      },
+    });
+    state.chromeTranslators.set(key, creating);
+    creating.catch(() => state.chromeTranslators.delete(key));
+  }
+  const translator = await state.chromeTranslators.get(key);
+  const translated = await translator.translate(text);
+  if (!String(translated || '').trim()) throw new Error('譯文空白');
+  return translated;
+}
+
+function ensureTranslationWorker() {
+  if (state.translationWorker) return state.translationWorker;
+  const worker = new Worker('translation-worker.js', { type: 'module' });
+  worker.onmessage = (event) => {
+    const msg = event.data;
+    if (msg.type === 'model-progress') {
+      progressPhase('下載翻譯', Math.min(1, Math.max(0, (msg.progress || 0) / 100)));
+      return;
+    }
+    if (msg.type === 'model-ready') {
+      progressPhase('翻譯中', null);
+      return;
+    }
+    const pending = state.translationPending.get(msg.id);
+    if (!pending) return;
+    state.translationPending.delete(msg.id);
+    if (msg.type === 'translated') pending.resolve(msg.text);
+    else pending.reject(new Error(msg.message || '翻譯失敗'));
+  };
+  worker.onerror = (event) => {
+    const error = new Error(event.message || '翻譯模型載入失敗');
+    for (const pending of state.translationPending.values()) pending.reject(error);
+    state.translationPending.clear();
+    if (state.translationWorker) state.translationWorker.terminate();
+    state.translationWorker = null;
+  };
+  state.translationWorker = worker;
+  return worker;
+}
+
+function workerTranslate(text, source, target) {
+  const worker = ensureTranslationWorker();
+  const id = ++state.translationSeq;
+  return new Promise((resolve, reject) => {
+    state.translationPending.set(id, { resolve, reject });
+    worker.postMessage({ type: 'translate', id, text, source, target });
+  });
+}
+
+async function translateDirection(text, source, target) {
+  try {
+    return await chromeTranslate(text, source, target);
+  } catch (chromeError) {
+    if (state.cancelRequested) throw chromeError;
+    return workerTranslate(text, source, target);
+  }
+}
+
+async function translateCurrent(options = {}) {
+  const targets = translationTargets();
+  if (!targets.length || !state.cues.length) return { total: 0, translated: 0, failed: 0, checkCount: 0, paused: false };
+  const wasTranslating = state.translating;
+  state.translating = true;
+  state.translationPaused = false;
+  if (!options.inAuto) state.cancelRequested = false;
+  updateBusyButtons();
+  try {
+    const result = await translateCues(
+      state.cues,
+      targets,
+      (text, lang) => translateDirection(text, 'zh', lang),
+      {
+        glossary: glossaryEntries(),
+        force: Boolean(options.force),
+        onlyCueId: options.onlyCueId || null,
+        backTranslator: (text, lang) => translateDirection(text, lang, 'zh'),
+        shouldPause: () => state.cancelRequested,
+        onProgress: ({ done, total, percent }) => {
+          if (total) progressPhase('翻譯中', percent / 100, done, total);
+        },
+        onCue: () => { syncCurrentResult(); renderCues(); },
+      },
+    );
+    state.cues = result.cues;
+    state.translationPaused = result.paused;
+    refreshTranslationIssues();
+    syncCurrentResult();
+    renderAll();
+    renderFileQueue();
+    autosave();
+    if (result.paused) progressPhase('已中斷', null);
+    else if (!options.inAuto) {
+      const pending = state.issues.filter((i) => i.category === 'translation' && i.status === 'pending').length;
+      setProgress(`翻譯完成，失敗${result.failed}，待確認${pending}`, 1);
+      openStep('step-review');
+      openStep('step-export');
+    }
+    return result;
+  } finally {
+    state.translating = wasTranslating && options.inAuto ? true : false;
+    if (!options.inAuto) state.translating = false;
+    updateBusyButtons();
+  }
+}
+
+els.btnTranslate.addEventListener('click', () => translateCurrent());
+$('btn-retranslate-all').addEventListener('click', () => translateCurrent({ force: true }));
+
+
+function resultNeedsTranslation(result) {
+  const targets = translationTargets();
+  if (!targets.length || !result?.cues?.length) return false;
+  return result.cues.some((cue) => targets.some((lang) => {
+    const status = cue.translationStatus?.[lang];
+    return !cue.translations?.[lang] || status === 'failed' || status === 'stale';
+  }));
+}
+
 async function runAuto(startIndex = 0) {
-  if (state.autoRunning || state.transcribing || !state.files.length) return;
-  if (startIndex === 0 && state.results.length && state.results.every((r) => r.status === '完成')) {
+  if (state.autoRunning || state.transcribing || state.translating) return;
+  // 匯入中文字幕：不用影片，套規則後直接翻譯
+  if (!state.files.length) {
+    if (!state.cues.length) return;
+    state.autoRunning = true;
+    state.autoPaused = false;
+    state.autoPauseRequested = false;
+    state.cancelRequested = false;
+    updateBusyButtons();
+    try {
+      progressPhase('整理中', 0.05);
+      const processed = autoProcessCues(state.cues, glossary(), userRules());
+      // 保留已匯入或已完成的譯文，中文沒變的句子不重翻
+      const oldByText = new Map(state.cues.map((cue) => [cue.text, cue]));
+      state.cues = processed.cues.map((cue) => {
+        const old = oldByText.get(cue.text);
+        return old ? {
+          ...cue,
+          translations: { ...(old.translations || {}) },
+          translationStatus: { ...(old.translationStatus || {}) },
+          translationChecks: { ...(old.translationChecks || {}) },
+          backTranslations: { ...(old.backTranslations || {}) },
+        } : cue;
+      });
+      state.originalCues = processed.originalCues;
+      state.preTrimCues = processed.preTrimCues;
+      state.issues = processed.issues;
+      els.btnRestore.disabled = false;
+      renderAll();
+      autosave();
+      let translation = { failed: 0, checkCount: 0, paused: false };
+      if (translationTargets().length) translation = await translateCurrent({ inAuto: true });
+      if (translation.paused || state.autoPauseRequested) {
+        state.autoPaused = true;
+        progressPhase('已中斷', null);
+        return;
+      }
+      const pending = state.issues.filter((i) => i.category === 'translation' && i.status === 'pending').length;
+      setProgress(`完成，刪${processed.deletedCount}，替換${processed.replacedCount}，翻譯失敗${translation.failed}，待確認${pending}`, 1);
+      openStep('step-review');
+      openStep('step-export');
+      setCurrentStep(4);
+    } finally {
+      state.autoRunning = false;
+      state.autoPauseRequested = false;
+      updateBusyButtons();
+      renderExportList();
+    }
+    return;
+  }
+  if (startIndex === 0 && state.results.length
+      && state.results.every((r) => r.status === '完成' && !resultNeedsTranslation(r))) {
     setProgress(`完成${state.files.length}/${state.files.length}支`, 1);
     openStep('step-review');
     openStep('step-export');
@@ -503,54 +779,80 @@ async function runAuto(startIndex = 0) {
   state.autoRunning = true;
   state.autoPaused = false;
   state.autoPauseRequested = false;
+  state.cancelRequested = false;
   updateBusyButtons();
   renderFileQueue();
 
   const queue = await runAutoQueue(state.files, async (file, index) => {
     const result = state.results[index];
-    if (result.status === '完成' && result.cues.length) return { status: 'complete', skipped: true };
+    if (result.status === '完成' && result.cues.length && !resultNeedsTranslation(result)) {
+      return { status: 'complete', skipped: true };
+    }
     selectFile(file, index);
-    result.status = '辨識中';
     result.error = '';
-    renderFileQueue();
-    progressPhase('辨識中', 0);
-    const outcome = await startTranscription(result.nextBlock || 0, { auto: true });
-    if (outcome.status === 'paused') {
-      syncCurrentResult('已中斷');
+    let processed = null;
+    if (!(result.status === '完成' && result.cues.length)) {
+      result.status = '辨識中';
       renderFileQueue();
-      return { status: 'paused' };
-    }
-    if (outcome.status === 'failed' || !state.cues.length) {
-      result.error = outcome.error || '無字幕';
-      syncCurrentResult('失敗');
+      progressPhase('辨識中', 0);
+      const outcome = await startTranscription(result.nextBlock || 0, { auto: true });
+      if (outcome.status === 'paused') {
+        syncCurrentResult('已中斷');
+        renderFileQueue();
+        return { status: 'paused' };
+      }
+      if (outcome.status === 'failed' || !state.cues.length) {
+        result.error = outcome.error || '無字幕';
+        syncCurrentResult('失敗');
+        renderFileQueue();
+        renderExportList();
+        return { status: 'failed', error: result.error };
+      }
+      result.status = '整理中';
       renderFileQueue();
-      renderExportList();
-      return { status: 'failed', error: result.error };
+      progressPhase('整理中', 0.95);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (state.autoPauseRequested) {
+        syncCurrentResult('已中斷');
+        renderFileQueue();
+        return { status: 'paused' };
+      }
+      processed = autoProcessCues(state.cues, glossary(), userRules());
+      state.cues = processed.cues;
+      state.originalCues = processed.originalCues;
+      state.preTrimCues = processed.preTrimCues;
+      state.issues = processed.issues;
+      state.chapters = [];
+      result.deletedCount = processed.deletedCount;
+      result.replacedCount = processed.replacedCount;
+      els.btnRestore.disabled = false;
+      syncCurrentResult('整理中');
+      renderAll();
+      autosave();
     }
-    result.status = '整理中';
-    renderFileQueue();
-    progressPhase('整理中', 1);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    if (state.autoPauseRequested) {
-      syncCurrentResult('已中斷');
+    let translation = { failed: 0, checkCount: 0, paused: false };
+    if (translationTargets().length) {
+      result.status = '翻譯中';
       renderFileQueue();
-      return { status: 'paused' };
+      translation = await translateCurrent({ inAuto: true });
+      if (translation.paused || state.autoPauseRequested) {
+        syncCurrentResult('已中斷');
+        renderFileQueue();
+        return { status: 'paused' };
+      }
     }
-    const processed = autoProcessCues(state.cues, glossary(), userRules());
-    state.cues = processed.cues;
-    state.originalCues = processed.originalCues;
-    state.preTrimCues = processed.preTrimCues;
-    state.issues = processed.issues;
-    state.chapters = [];
-    result.deletedCount = processed.deletedCount;
-    result.replacedCount = processed.replacedCount;
-    els.btnRestore.disabled = false;
+    result.translationFailed = translation.failed;
+    result.translationCheck = state.issues.filter((i) => i.category === 'translation' && i.status === 'pending').length;
     syncCurrentResult('完成');
     renderAll();
     renderFileQueue();
     autosave();
-    progressPhase(`完成，刪${processed.deletedCount}，替換${processed.replacedCount}`, 1);
-    return { status: 'complete', cueCount: state.cues.length, issueCount: state.issues.length, deletedCount: processed.deletedCount, replacedCount: processed.replacedCount };
+    progressPhase(`完成，刪${result.deletedCount || 0}，替換${result.replacedCount || 0}，翻譯失敗${translation.failed}，待確認${result.translationCheck}`, 1);
+    return {
+      status: 'complete', cueCount: state.cues.length, issueCount: state.issues.length,
+      deletedCount: result.deletedCount || 0, replacedCount: result.replacedCount || 0,
+      translationFailed: translation.failed, translationCheck: result.translationCheck,
+    };
   }, {
     startIndex,
     shouldPause: () => state.autoPauseRequested,
@@ -574,7 +876,9 @@ async function runAuto(startIndex = 0) {
   const failedCount = state.results.filter((r) => r.status === '失敗').length;
   const deletedCount = state.results.reduce((sum, r) => sum + (r.deletedCount || 0), 0);
   const replacedCount = state.results.reduce((sum, r) => sum + (r.replacedCount || 0), 0);
-  setProgress(`完成${doneCount}/${state.files.length}支，刪${deletedCount}，替換${replacedCount}${failedCount ? `，失敗${failedCount}` : ''}`, 1);
+  const translationFailed = state.results.reduce((sum, r) => sum + (r.translationFailed || 0), 0);
+  const translationCheck = state.results.reduce((sum, r) => sum + (r.translationCheck || 0), 0);
+  setProgress(`完成${doneCount}/${state.files.length}支，刪${deletedCount}，替換${replacedCount}，翻譯失敗${translationFailed}，待確認${translationCheck}${failedCount ? `，失敗${failedCount}` : ''}`, 1);
   const current = currentResult();
   if ((!current || current.status !== '完成') && doneCount) {
     const firstDone = state.results.findIndex((r) => r.status === '完成');
@@ -594,10 +898,23 @@ els.importInput.addEventListener('change', async () => {
   pushUndo('匯入');
   state.cues = file.name.toLowerCase().endsWith('.srt') ? parseSrt(text) : parseTxtTranscript(text);
   state.originalCues = JSON.parse(JSON.stringify(state.cues));
+  state.preTrimCues = [];
+  state.issues = [];
+  state.chapters = [];
+  if (!state.currentFile) state.importedName = file.name;
+  for (const cue of state.cues) {
+    for (const lang of Object.keys(cue.translations || {})) {
+      if (lang === 'en') els.langEn.checked = true;
+      if (lang === 'th') els.langTh.checked = true;
+    }
+  }
+  try { localStorage.setItem('ai-subtitle:translation-targets', JSON.stringify(translationTargets())); } catch {}
+  refreshTranslationIssues();
   els.btnRestore.disabled = false;
   setProgress(`已匯入${state.cues.length}句`, 1);
+  els.fileInfo.textContent = `${file.name}，${state.cues.length}句`;
   syncCurrentResult(state.cues.length ? '完成' : undefined);
-  renderAll(); renderFileQueue(); autosave();
+  renderAll(); renderFileQueue(); updateBusyButtons(); autosave();
   if (state.cues.length) openWorkSteps();
 });
 
@@ -612,11 +929,16 @@ function highlightHtml(text) {
 function renderCues() {
   const has = state.cues.length > 0;
   $('btn-export-srt').disabled = !has;
+  for (const lang of ['en', 'th']) {
+    $(`btn-export-${lang}-srt`).disabled = !has
+      || !(translationTargets().includes(lang) || state.cues.some((cue) => cue.translations?.[lang]));
+  }
   $('btn-export-original-srt').disabled = !(has || state.preTrimCues.length || state.originalCues.length);
   $('btn-export-vtt').disabled = !has;
   $('btn-export-txt').disabled = !has;
   if (!has) {
     els.cueList.innerHTML = '<p class="empty">無字幕</p>';
+    updateBusyButtons();
     return;
   }
   els.cueList.innerHTML = '';
@@ -624,6 +946,19 @@ function renderCues() {
     const row = document.createElement('div');
     row.className = 'cue-row';
     row.dataset.cueId = cue.id;
+    const langs = [...new Set([
+      ...translationTargets(),
+      ...Object.keys(cue.translations || {}).filter((lang) => TRANSLATION_LANGUAGES[lang]),
+    ])];
+    const statusLabels = { ok: '', check: '待確認', failed: '未翻譯', stale: '待重翻' };
+    const translationHtml = langs.map((lang) => {
+      const status = cue.translationStatus?.[lang] || (cue.translations?.[lang] ? 'check' : 'failed');
+      const value = escapeHtml(cue.translations?.[lang] || '');
+      return `<div class="translation-field">
+        <label>${TRANSLATION_LANGUAGES[lang].label}<span class="translation-status">${statusLabels[status] || ''}</span></label>
+        <textarea rows="2" data-lang="${lang}" placeholder="${TRANSLATION_LANGUAGES[lang].label}">${value}</textarea>
+      </div>`;
+    }).join('');
     row.innerHTML = `
       <div class="cue-index">${i + 1}</div>
       <div class="cue-times">
@@ -631,11 +966,13 @@ function renderCues() {
         <input aria-label="結束" value="${formatClock(cue.end, true)}">
       </div>
       <div class="cue-main">
-        <textarea rows="2">${cue.text.replace(/</g, '&lt;')}</textarea>
+        <textarea rows="2" data-lang="zh">${escapeHtml(cue.text)}</textarea>
         <div class="cue-highlight">${highlightHtml(cue.text)}</div>
+        ${translationHtml}
         <div class="cue-actions">
           <button class="small" data-act="jump">跳播</button>
           <button class="small" data-act="loop">循環</button>
+          ${langs.length ? '<button class="small" data-act="retranslate">重翻</button>' : ''}
           <button class="small" data-act="split">拆句</button>
           <button class="small" data-act="merge-prev">合併上</button>
           <button class="small" data-act="merge-next">合併下</button>
@@ -643,7 +980,7 @@ function renderCues() {
         </div>
       </div>`;
     const [startInput, endInput] = row.querySelectorAll('.cue-times input');
-    const textarea = row.querySelector('textarea');
+    const textarea = row.querySelector('textarea[data-lang="zh"]');
     startInput.addEventListener('change', () => {
       const v = parseClock(startInput.value);
       if (v != null) { pushUndo('改時間'); cue.start = v; autosave(); }
@@ -659,17 +996,39 @@ function renderCues() {
       pushUndo('改字');
       cue.text = cleanCueText(textarea.value);
       textarea.value = cue.text;
+      markTranslationsStale([cue]);
       row.querySelector('.cue-highlight').innerHTML = highlightHtml(cue.text);
+      refreshTranslationIssues();
+      renderIssues();
+      renderCues();
       autosave();
+    });
+    row.querySelectorAll('textarea[data-lang]:not([data-lang="zh"])').forEach((input) => {
+      input.addEventListener('change', () => {
+        pushUndo('改譯文');
+        const lang = input.dataset.lang;
+        cue.translations = cue.translations || {};
+        cue.translationStatus = cue.translationStatus || {};
+        cue.translationChecks = cue.translationChecks || {};
+        cue.translations[lang] = cleanTranslationText(input.value, lang);
+        const checks = validateTranslation(cue.text, cue.translations[lang], lang, glossaryEntries());
+        cue.translationChecks[lang] = checks;
+        cue.translationStatus[lang] = !cue.translations[lang] ? 'failed' : (checks.length ? 'check' : 'ok');
+        refreshTranslationIssues();
+        renderAll();
+        autosave();
+      });
     });
     row.querySelectorAll('button[data-act]').forEach((btn) => {
       btn.addEventListener('click', () => cueAction(btn.dataset.act, cue, i));
     });
     els.cueList.appendChild(row);
   });
+  updateBusyButtons();
 }
 function cueAction(act, cue, i) {
   if (act === 'jump') { els.video.currentTime = cue.start; els.video.play(); }
+  else if (act === 'retranslate') { translateCurrent({ force: true, onlyCueId: cue.id }); }
   else if (act === 'loop') { state.loopCueId = cue.id; els.video.currentTime = cue.start; els.video.play(); }
   else if (act === 'split') {
     pushUndo('拆句');
@@ -682,18 +1041,21 @@ function cueAction(act, cue, i) {
     const second = { id: uid(), start: mid, end: cue.end, text: cleanCueText(text.slice(cut + (text[cut] === '，' ? 1 : 0))) };
     cue.text = cleanCueText(text.slice(0, cut));
     cue.end = mid;
+    markTranslationsStale([cue]);
     state.cues.splice(i + 1, 0, second);
     renderAll(); autosave();
   } else if (act === 'merge-prev' && i > 0) {
     pushUndo('合併上');
     state.cues[i - 1].text = cleanCueText(state.cues[i - 1].text + '，' + cue.text);
     state.cues[i - 1].end = cue.end;
+    markTranslationsStale([state.cues[i - 1]]);
     state.cues.splice(i, 1);
     renderAll(); autosave();
   } else if (act === 'merge-next' && i < state.cues.length - 1) {
     pushUndo('合併下');
     cue.text = cleanCueText(cue.text + '，' + state.cues[i + 1].text);
     cue.end = state.cues[i + 1].end;
+    markTranslationsStale([cue]);
     state.cues.splice(i + 1, 1);
     renderAll(); autosave();
   } else if (act === 'delete') {
@@ -717,7 +1079,9 @@ function currentCue() {
 }
 els.video.addEventListener('timeupdate', () => {
   const cue = currentCue();
-  els.overlay.textContent = cue ? cue.text : '';
+  els.overlay.textContent = cue
+    ? [cue.text, ...translationTargets().map((lang) => cue.translations?.[lang]).filter(Boolean)].join('\n')
+    : '';
   els.currentLabel.textContent = cue ? `${state.cues.indexOf(cue) + 1}，${formatClock(cue.start)}-${formatClock(cue.end)}` : '';
   document.querySelectorAll('.cue-row').forEach((row) => {
     row.classList.toggle('current', cue && row.dataset.cueId === cue.id);
@@ -763,7 +1127,11 @@ $('btn-replace-preview').addEventListener('click', () => {
   els.replaceInfo.innerHTML = `${count}處 <button class="small" id="btn-replace-confirm">確認</button>`;
   $('btn-replace-confirm').addEventListener('click', () => {
     pushUndo('取代');
-    for (const cue of state.cues) cue.text = cleanCueText(cue.text.split(from).join(to));
+    for (const cue of state.cues) {
+      const next = cleanCueText(cue.text.split(from).join(to));
+      if (next !== cue.text) { cue.text = next; markTranslationsStale([cue]); }
+    }
+    refreshTranslationIssues();
     els.replaceInfo.textContent = `已取代${count}處`;
     state.replacePlan = null;
     renderAll(); autosave();
@@ -793,7 +1161,21 @@ els.btnFillerApply.addEventListener('click', () => {
   const plan = state.fillerPlan;
   pushUndo('套用規則');
   if (!state.preTrimCues.length) state.preTrimCues = JSON.parse(JSON.stringify(state.cues));
-  state.cues = applyUserRules(state.cues, plan);
+  const beforeById = new Map(state.cues.map((cue) => [cue.id, cue]));
+  state.cues = applyUserRules(state.cues, plan).map((cue) => {
+    const old = beforeById.get(cue.id);
+    if (!old) return cue;
+    const merged = {
+      ...cue,
+      translations: { ...(old.translations || {}) },
+      translationStatus: { ...(old.translationStatus || {}) },
+      translationChecks: { ...(old.translationChecks || {}) },
+      backTranslations: { ...(old.backTranslations || {}) },
+    };
+    if (merged.text !== old.text) markTranslationsStale([merged]);
+    return merged;
+  });
+  refreshTranslationIssues();
   els.fillerPreview.innerHTML = `<p class="note">已套用，刪${plan.deletedCount}，替換${plan.replacedCount}</p>`;
   state.fillerPlan = null;
   els.btnFillerApply.disabled = true;
@@ -808,10 +1190,13 @@ const STATUS_LABELS = {
 $('btn-detect-issues').addEventListener('click', () => {
   setCurrentStep(3);
   if (!state.cues.length) { els.issuesSummary.textContent = '無字幕'; return; }
-  const previous = new Map(state.issues.map((i) => [`${i.category}|${i.cueId}|${i.term}`, i.status]));
-  state.issues = detectIssues(state.cues, glossary());
+  const previous = new Map(state.issues.map((i) => [`${i.category}|${i.cueId}|${i.term}|${i.reason || ''}`, i.status]));
+  state.issues = [
+    ...detectIssues(state.cues, glossary()),
+    ...translationCheckIssues(state.cues, translationTargets(), glossaryEntries()),
+  ];
   for (const issue of state.issues) {
-    const old = previous.get(`${issue.category}|${issue.cueId}|${issue.term}`);
+    const old = previous.get(`${issue.category}|${issue.cueId}|${issue.term}|${issue.reason || ''}`);
     if (old) issue.status = old;
   }
   renderIssues(); autosave();
@@ -843,21 +1228,25 @@ function renderIssues() {
         ${issue.term ? `<span><strong>${issue.term}</strong></span>` : ''}
         <span class="issue-status">${STATUS_LABELS[issue.status]}</span>
       </div>
-      <p class="issue-original">${(cue ? cue.text : issue.original).replace(/</g, '&lt;')}</p>
-      ${issue.suggestion ? `<p class="issue-meta">→${issue.suggestion.replace(/</g, '&lt;')}</p>` : ''}
-      <p class="issue-meta">${issue.reason}</p>
+      <p class="issue-original">${escapeHtml(cue ? cue.text : issue.original)}</p>
+      ${issue.category === 'translation' ? `<p class="issue-meta">譯文：${escapeHtml(cue?.translations?.[issue.lang] || issue.translated || '未翻譯')}</p>` : ''}
+      ${issue.backTranslation ? `<p class="issue-meta">回譯：${escapeHtml(issue.backTranslation)}</p>` : ''}
+      ${issue.suggestion ? `<p class="issue-meta">→${escapeHtml(issue.suggestion)}</p>` : ''}
+      <p class="issue-meta">${escapeHtml(issue.reason)}</p>
       <div class="issue-actions">
         <button class="small" data-act="keep">保留</button>
+        ${issue.category === 'translation' ? '<button class="small" data-act="retranslate">重翻</button>' : ''}
         ${issue.suggestion || issue.action === 'delete-cue' ? `<button class="small" data-act="apply">${issue.action === 'delete-cue' ? '刪整句' : '改建議'}</button>` : ''}
-        <input type="text" placeholder="修改" value="">
+        <input type="text" placeholder="${issue.category === 'translation' ? '修改譯文' : '修改'}" value="">
         <button class="small" data-act="custom">套用</button>
         <button class="small" data-act="teacher">老師確認</button>
-        <button class="small" data-act="cut">剪掉重錄</button>
+        ${issue.category === 'translation' ? '' : '<button class="small" data-act="cut">剪掉重錄</button>'}
       </div>`;
     item.querySelectorAll('button[data-act]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const act = btn.dataset.act;
         if (act === 'jump') { els.video.currentTime = issue.start; els.video.play(); return; }
+        if (act === 'retranslate' && cue) { translateCurrent({ force: true, onlyCueId: cue.id }); return; }
         if (act === 'keep') issue.status = 'keep';
         else if (act === 'teacher') issue.status = 'teacher';
         else if (act === 'cut') issue.status = 'cut';
@@ -865,15 +1254,29 @@ function renderIssues() {
           pushUndo('確認');
           if (!state.preTrimCues.length) state.preTrimCues = JSON.parse(JSON.stringify(state.cues));
           if (issue.action === 'delete-cue') state.cues = state.cues.filter((c) => c.id !== cue.id);
-          else cue.text = cleanCueText(issue.suggestion);
+          else { cue.text = cleanCueText(issue.suggestion); markTranslationsStale([cue]); refreshTranslationIssues(); }
           issue.status = 'applied';
           renderCues();
         } else if (act === 'custom' && cue) {
           const value = item.querySelector('input[type="text"]').value.trim();
           if (!value) return;
           pushUndo('確認');
-          cue.text = cleanCueText(value);
-          issue.status = 'custom';
+          if (issue.category === 'translation') {
+            cue.translations = cue.translations || {};
+            cue.translationStatus = cue.translationStatus || {};
+            cue.translationChecks = cue.translationChecks || {};
+            cue.translations[issue.lang] = cleanTranslationText(value, issue.lang);
+            const checks = validateTranslation(cue.text, cue.translations[issue.lang], issue.lang, glossaryEntries());
+            cue.translationChecks[issue.lang] = checks;
+            cue.translationStatus[issue.lang] = checks.length ? 'check' : 'ok';
+            issue.status = checks.length ? 'pending' : 'custom';
+            refreshTranslationIssues();
+          } else {
+            cue.text = cleanCueText(value);
+            markTranslationsStale([cue]);
+            refreshTranslationIssues();
+            issue.status = 'custom';
+          }
           renderCues();
         }
         renderIssues(); autosave();
@@ -914,14 +1317,21 @@ els.btnExportChapters.addEventListener('click', () => {
 
 // ---------- 匯出 ----------
 function baseName(file = state.currentFile) {
-  const name = file ? file.name : '字幕';
+  const name = file ? file.name : (state.importedName || '字幕');
   return name.replace(/\.[^.]+$/, '');
 }
-function downloadResultSrt(result) {
+function exportWarning(lang = null) {
+  const pending = state.issues.filter((issue) => issue.category === 'translation'
+    && issue.status === 'pending' && (!lang || issue.lang === lang)).length;
+  return pending ? `，翻譯待確認${pending}項` : '';
+}
+function downloadResultSrt(result, lang = null) {
   if (!result || !result.cues.length) return;
-  const file = srtDownload(result.cues, result.file.name);
+  const file = lang
+    ? bilingualSrtDownload(result.cues, result.file.name, lang)
+    : srtDownload(result.cues, result.file.name);
   download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
-  els.exportNote.textContent = `已下載，${result.cues.length}句`;
+  els.exportNote.textContent = `已下載，${result.cues.length}句${exportWarning(lang)}`;
 }
 function renderExportList() {
   if (!els.exportList) return;
@@ -929,9 +1339,16 @@ function renderExportList() {
   state.results.forEach((result) => {
     if (result.status !== '完成' || !result.cues.length) return;
     const btn = document.createElement('button');
-    btn.textContent = `${baseName(result.file)} SRT`;
+    btn.textContent = `${baseName(result.file)} 中文SRT`;
     btn.addEventListener('click', () => downloadResultSrt(result));
     els.exportList.appendChild(btn);
+    for (const lang of ['en', 'th']) {
+      if (!result.cues.some((cue) => cue.translations?.[lang])) continue;
+      const bilingual = document.createElement('button');
+      bilingual.textContent = `${baseName(result.file)} ${TRANSLATION_LANGUAGES[lang].pairLabel}SRT`;
+      bilingual.addEventListener('click', () => downloadResultSrt(result, lang));
+      els.exportList.appendChild(bilingual);
+    }
   });
 }
 function download(blob, filename) {
@@ -945,10 +1362,18 @@ function download(blob, filename) {
 $('btn-export-srt').addEventListener('click', () => {
   setCurrentStep(4);
   // UTF-8 with BOM：開頭加 \ufeff，Windows與摩課師後台讀中文不亂碼
-  const file = srtDownload(state.cues, state.currentFile?.name || '字幕');
+  const file = srtDownload(state.cues, state.currentFile?.name || state.importedName || '字幕');
   download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
   els.exportNote.textContent = `已下載，${state.cues.length}句`;
 });
+for (const lang of ['en', 'th']) {
+  $(`btn-export-${lang}-srt`).addEventListener('click', () => {
+    setCurrentStep(4);
+    const file = bilingualSrtDownload(state.cues, state.currentFile?.name || state.importedName || '字幕', lang);
+    download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
+    els.exportNote.textContent = `已下載，${state.cues.length}句${exportWarning(lang)}`;
+  });
+}
 $('btn-export-original-srt').addEventListener('click', () => {
   setCurrentStep(4);
   const source = state.preTrimCues.length ? state.preTrimCues : (state.originalCues.length ? state.originalCues : state.cues);
@@ -969,5 +1394,6 @@ function renderAll() {
   renderChapters();
   renderExportList();
   els.btnRestore.disabled = state.originalCues.length === 0;
+  updateBusyButtons();
 }
 renderAll();

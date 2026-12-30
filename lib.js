@@ -127,9 +127,26 @@ export function parseSrt(text) {
     const start = parseClock(a);
     const end = parseClock(b);
     const idx = lines.indexOf(timeLine);
-    const body = lines.slice(idx + 1).join(' ');
+    const bodyLines = lines.slice(idx + 1);
+    const body = bodyLines.join(' ');
     if (start == null || !body) continue;
-    cues.push({ id: uid(), start, end: end == null ? start + 3 : end, text: cleanCueText(body) });
+    const cue = { id: uid(), start, end: end == null ? start + 3 : end, text: cleanCueText(body) };
+    // 匯入既有雙語SRT時保留第二行譯文，中文時間軸不變
+    if (bodyLines.length >= 2 && /[\u3400-\u9fff]/.test(bodyLines[0])) {
+      const second = bodyLines.slice(1).join(' ').trim();
+      const thaiCount = (second.match(/[\u0e00-\u0e7f]/g) || []).length;
+      const latinCount = (second.match(/[A-Za-z]/g) || []).length;
+      const cjkCount = (second.match(/[\u3400-\u9fff]/g) || []).length;
+      const lang = thaiCount >= 2 ? 'th' : (latinCount >= 3 && latinCount > cjkCount ? 'en' : '');
+      if (lang) {
+        cue.text = cleanCueText(bodyLines[0]);
+        cue.translations = { [lang]: second };
+        cue.translationStatus = { [lang]: 'check' };
+        cue.translationChecks = { [lang]: validateTranslation(cue.text, second, lang) };
+        if (!cue.translationChecks[lang].length) cue.translationStatus[lang] = 'ok';
+      }
+    }
+    cues.push(cue);
   }
   return cues;
 }
@@ -270,7 +287,7 @@ export function normalizeCues(rawChunks) {
 
 // ---------- 專有名詞標示 ----------
 export function parseGlossary(text) {
-  return [...new Set(String(text || '').split(/[\n,，、;；\t]+/).map((s) => s.trim()).filter((s) => s.length >= 2))];
+  return parseGlossaryEntries(text).map((entry) => entry.term);
 }
 
 const TERM_PATTERNS = [
@@ -539,6 +556,7 @@ export const ISSUE_CATEGORY_LABELS = {
   filler: '嗯啊停頓',
   quality: '字幕品質',
   format: '格式',
+  translation: '翻譯待確認',
 };
 
 export function issuesToTxt(issues, fileName = '') {
@@ -549,6 +567,8 @@ export function issuesToTxt(issues, fileName = '') {
     if (label !== current) { lines.push(`【${label}】`); current = label; }
     lines.push(`${formatClock(issue.start)}｜${issue.original}`);
     if (issue.term) lines.push(`　${issue.term}`);
+    if (issue.translated) lines.push(`　譯文：${issue.translated}`);
+    if (issue.backTranslation) lines.push(`　回譯：${issue.backTranslation}`);
     if (issue.suggestion) lines.push(`　→${issue.suggestion}`);
     if (issue.reason) lines.push(`　${issue.reason}`);
     lines.push(`　${issue.statusLabel || '未確認'}`);
@@ -1067,4 +1087,359 @@ export async function runAutoQueue(items, processItem, options = {}) {
     }
   }
   return { results, nextIndex: items.length, paused: false, completed, failed };
+}
+
+// ---------- 中英／中泰雙語翻譯 ----------
+export const TRANSLATION_LANGUAGES = {
+  en: { label: '英文', pairLabel: '中英', chrome: 'en', nllb: 'eng_Latn' },
+  th: { label: '泰文', pairLabel: '中泰', chrome: 'th', nllb: 'tha_Thai' },
+};
+
+export function normalizeTranslationTargets(targets = []) {
+  const values = Array.isArray(targets) ? targets : String(targets || '').split(/[,\s]+/);
+  return [...new Set(values.map((v) => String(v || '').trim().toLowerCase()).filter((v) => TRANSLATION_LANGUAGES[v]))];
+}
+
+// 詞庫可寫「書法e動」或「書法e動=Calligraphy e-Movement」，後者固定譯法
+export function parseGlossaryEntries(text) {
+  const byTerm = new Map();
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    // 相容舊版一行多詞，但有固定譯法時整行只放一組
+    const mapped = line.match(/^(.+?)\s*(?:=|→|->|=>|\t)\s*(.+)$/);
+    if (mapped) {
+      const term = mapped[1].trim();
+      const translation = mapped[2].trim();
+      if (term.length >= 2 && translation) byTerm.set(term, { term, translation });
+      continue;
+    }
+    for (const term of line.split(/[,，、;；]+/).map((s) => s.trim()).filter((s) => s.length >= 2)) {
+      if (!byTerm.has(term)) byTerm.set(term, { term, translation: '' });
+    }
+  }
+  return [...byTerm.values()];
+}
+
+function glossaryEntries(glossary = []) {
+  if (typeof glossary === 'string') return parseGlossaryEntries(glossary);
+  return (glossary || []).map((item) => {
+    if (typeof item === 'string') {
+      const parsed = parseGlossaryEntries(item);
+      return parsed[0] || { term: item.trim(), translation: '' };
+    }
+    return { term: String(item?.term || '').trim(), translation: String(item?.translation || '').trim() };
+  }).filter((item) => item.term.length >= 2);
+}
+
+const NUMBER_UNIT_RE = /(?:19|20)\d{2}\s*年|\d+(?:[.,]\d+)?\s*(?:%|％|元|分鐘|小時|天|週|個月|年|次|人|個|學分|分|秒|公斤|公克|公尺|公里|歲|頁|題|組|支|句)?/g;
+
+export function extractProtectedTokens(text, glossary = []) {
+  const source = String(text || '');
+  const found = [];
+  for (const entry of glossaryEntries(glossary)) {
+    let from = 0;
+    while (true) {
+      const at = source.indexOf(entry.term, from);
+      if (at < 0) break;
+      found.push({ text: entry.term, replacement: entry.translation || entry.term, kind: 'term', start: at, end: at + entry.term.length });
+      from = at + entry.term.length;
+    }
+  }
+  for (const match of source.matchAll(NUMBER_UNIT_RE)) {
+    const value = match[0].trim();
+    if (!value || !/\d/.test(value)) continue;
+    found.push({ text: match[0], replacement: value, kind: 'number', start: match.index, end: match.index + match[0].length });
+  }
+  // 英文專名與縮寫也保留，避免模型改寫
+  for (const match of source.matchAll(/[A-Za-z][A-Za-z0-9]*(?:[-'][A-Za-z0-9]+)*/g)) {
+    found.push({ text: match[0], replacement: match[0], kind: 'term', start: match.index, end: match.index + match[0].length });
+  }
+  found.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  const chosen = [];
+  for (const item of found) {
+    if (chosen.some((c) => item.start < c.end && item.end > c.start)) continue;
+    chosen.push(item);
+  }
+  return chosen.sort((a, b) => a.start - b.start);
+}
+
+export function protectTranslationText(text, glossary = []) {
+  const source = cleanCueText(text);
+  const tokens = extractProtectedTokens(source, glossary);
+  if (!tokens.length) return { text: source, tokens: [] };
+  let output = '';
+  let cursor = 0;
+  const protectedTokens = tokens.map((token, i) => ({ ...token, placeholder: `X${i}X` }));
+  for (const token of protectedTokens) {
+    output += source.slice(cursor, token.start) + ` ${token.placeholder} `;
+    cursor = token.end;
+  }
+  output += source.slice(cursor);
+  return { text: output.replace(/\s+/g, ' ').trim(), tokens: protectedTokens };
+}
+
+export function restoreProtectedText(text, tokens = []) {
+  let output = String(text || '');
+  const missing = [];
+  for (const token of tokens || []) {
+    const index = token.placeholder.replace(/\D/g, '');
+    const variants = [
+      token.placeholder,
+      token.placeholder.toLowerCase(),
+      `X ${index} X`,
+      `x ${index} x`,
+      `[${index}]`,
+      `(${index})`,
+    ];
+    let restored = false;
+    for (const variant of [...new Set(variants)]) {
+      if (variant && output.includes(variant)) {
+        output = output.split(variant).join(token.replacement);
+        restored = true;
+        break;
+      }
+    }
+    if (!restored && !output.includes(token.replacement)) missing.push(token);
+  }
+  return { text: output, missing };
+}
+
+export function cleanTranslationText(text, lang = 'en') {
+  let t = String(text || '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^[「『"']+|[」』"']+$/g, '').trim();
+  t = t.replace(/[。．]+$/g, '').trim();
+  if (lang === 'en') t = t.replace(/\s+([,.!?;:])/g, '$1').replace(/([.!?])\s*$/, '');
+  if (lang === 'th') t = t.replace(/\s+([,.!?;:])/g, '$1');
+  return t;
+}
+
+const NEGATION_SOURCE = ['不可以', '不能', '不要', '不會', '不是', '沒有', '不准', '禁止', '未完成', '尚未', '無需', '不用', '不', '沒', '未', '無'];
+const CONDITION_SOURCE = ['如果', '假如', '只要', '除非', '若是', '若', '一旦', '才可以', '才會'];
+const NEGATION_TARGET = {
+  en: /\b(not|no|never|without|cannot|can't|cant|don't|dont|doesn't|doesnt|isn't|isnt|aren't|arent|won't|wont|must not|do not|does not|is not|are not|will not|prohibited|forbidden|unfinished|not yet)\b/i,
+  th: /(ไม่|ไม่มี|ห้าม|อย่า|ไม่สามารถ|จะไม่|ไม่ใช่|ยังไม่|ไม่ต้อง|ไม่ควร|มิได้)/,
+};
+const CONDITION_TARGET = {
+  en: /\b(if|unless|only if|when|once|provided that|as long as)\b/i,
+  th: /(ถ้า|หาก|เมื่อ|ยกเว้น|เว้นแต่|เพียง|ตราบใด|ในกรณี)/,
+};
+
+function sourceHasAny(text, words) {
+  return words.filter((word) => text.includes(word));
+}
+
+export function validateTranslation(source, translated, lang = 'en', glossary = []) {
+  const src = cleanCueText(source);
+  const out = cleanTranslationText(translated, lang);
+  const issues = [];
+  const add = (code, label, detail = '') => issues.push({ code, label, detail });
+  if (!out) {
+    add('blank', '譯文空白');
+    return issues;
+  }
+  const cjk = (out.match(/[\u3400-\u9fff]/g) || []).length;
+  const glossaryCjk = glossaryEntries(glossary)
+    .filter((entry) => src.includes(entry.term))
+    .reduce((sum, entry) => sum + ((entry.translation || entry.term).match(/[\u3400-\u9fff]/g) || []).length, 0);
+  if (cjk > glossaryCjk && cjk / Math.max(1, out.replace(/\s/g, '').length) > 0.25) {
+    add('copied-chinese', '疑似照抄中文');
+  }
+  if (lang === 'th' && !/[\u0e00-\u0e7f]/.test(out)) add('wrong-language', '疑似不是泰文');
+  if (lang === 'en' && !/[A-Za-z]/.test(out)) add('wrong-language', '疑似不是英文');
+
+  for (const token of extractProtectedTokens(src, glossary)) {
+    if (!out.includes(token.replacement)) {
+      add(token.kind === 'number' ? 'missing-number' : 'missing-term',
+        token.kind === 'number' ? '數字年份單位不一致' : '專有名詞不一致', token.replacement);
+    }
+  }
+  const negations = sourceHasAny(src, NEGATION_SOURCE);
+  // 避免「不錯、不少」等非否定語意誤報；只抓較明確的否定組合，單獨「不」仍列待確認
+  if (negations.length && !(NEGATION_TARGET[lang]?.test(out))) {
+    add('missing-negation', '疑似漏否定詞', negations[0]);
+  }
+  const conditions = sourceHasAny(src, CONDITION_SOURCE);
+  if (conditions.length && !(CONDITION_TARGET[lang]?.test(out))) {
+    add('missing-condition', '疑似漏條件句', conditions[0]);
+  }
+  const srcLen = src.replace(/[\s，。、；：？！,.!?;:]/g, '').length;
+  const outLen = out.replace(/\s/g, '').length;
+  if (srcLen >= 8) {
+    const ratio = outLen / srcLen;
+    const min = lang === 'th' ? 0.45 : 0.55;
+    const max = lang === 'th' ? 4.2 : 5.5;
+    if (ratio < min || ratio > max) add('length', '譯文長度異常', `${outLen}/${srcLen}`);
+  }
+  // 同一問題只留一次，數字與專名逐項保留
+  const seen = new Set();
+  return issues.filter((issue) => {
+    const key = `${issue.code}|${issue.detail}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export function validateBackTranslation(source, backTranslated, glossary = []) {
+  const src = cleanCueText(source);
+  const back = cleanCueText(backTranslated);
+  const issues = [];
+  if (!back) return [{ code: 'back-blank', label: '回譯空白', detail: '' }];
+  for (const token of extractProtectedTokens(src, glossary)) {
+    const expected = token.kind === 'term' ? token.text : token.replacement;
+    if (!back.includes(expected)) {
+      issues.push({
+        code: token.kind === 'number' ? 'back-number' : 'back-term',
+        label: '回譯核對不一致', detail: expected,
+      });
+    }
+  }
+  if (sourceHasAny(src, NEGATION_SOURCE).length && !sourceHasAny(back, NEGATION_SOURCE).length) {
+    issues.push({ code: 'back-negation', label: '回譯疑似漏否定', detail: '' });
+  }
+  if (sourceHasAny(src, CONDITION_SOURCE).length && !sourceHasAny(back, CONDITION_SOURCE).length) {
+    issues.push({ code: 'back-condition', label: '回譯疑似漏條件', detail: '' });
+  }
+  return issues;
+}
+
+function needsBackCheck(source, glossary, checks) {
+  if (checks.length) return true;
+  return extractProtectedTokens(source, glossary).length > 0
+    || sourceHasAny(source, NEGATION_SOURCE).length > 0
+    || sourceHasAny(source, CONDITION_SOURCE).length > 0;
+}
+
+// translator(text, lang, cue)；backTranslator(text, lang, cue) 可選
+// 失敗保留中文與未翻譯狀態，不中斷整批；檢查不過標待確認
+export async function translateCues(cues, targets, translator, options = {}) {
+  const langs = normalizeTranslationTargets(targets);
+  const glossary = options.glossary || [];
+  const force = Boolean(options.force);
+  const onlyCueId = options.onlyCueId || null;
+  const onProgress = options.onProgress || (() => {});
+  const shouldPause = options.shouldPause || (() => false);
+  const output = (cues || []).map((cue) => ({
+    ...cue,
+    translations: { ...(cue.translations || {}) },
+    translationStatus: { ...(cue.translationStatus || {}) },
+    translationChecks: { ...(cue.translationChecks || {}) },
+    backTranslations: { ...(cue.backTranslations || {}) },
+  }));
+  const jobs = [];
+  output.forEach((cue, cueIndex) => {
+    if (onlyCueId && cue.id !== onlyCueId) return;
+    for (const lang of langs) {
+      const existing = cleanTranslationText(cue.translations[lang], lang);
+      const status = cue.translationStatus[lang];
+      if (!force && existing && status && status !== 'failed' && status !== 'stale') continue;
+      jobs.push({ cue, cueIndex, lang });
+    }
+  });
+  let done = 0;
+  let translated = 0;
+  let failed = 0;
+  let checkCount = 0;
+  for (const job of jobs) {
+    if (shouldPause()) {
+      return { cues: output, paused: true, total: jobs.length, done, translated, failed, checkCount };
+    }
+    const { cue, lang } = job;
+    onProgress({ done, total: jobs.length, percent: jobs.length ? done / jobs.length * 100 : 100, lang, cue });
+    try {
+      const protectedText = protectTranslationText(cue.text, glossary);
+      const raw = await translator(protectedText.text, lang, cue);
+      const restored = restoreProtectedText(raw, protectedText.tokens);
+      const text = cleanTranslationText(restored.text, lang);
+      if (!text) throw new Error('譯文空白');
+      cue.translations[lang] = text;
+      let checks = validateTranslation(cue.text, text, lang, glossary);
+      for (const token of restored.missing) {
+        if (!checks.some((c) => c.detail === token.replacement)) {
+          checks.push({ code: 'missing-protected', label: '專有名詞或數字遺失', detail: token.replacement });
+        }
+      }
+      if (options.backTranslator && needsBackCheck(cue.text, glossary, checks)) {
+        try {
+          const backRaw = await options.backTranslator(text, lang, cue);
+          const back = cleanCueText(backRaw);
+          cue.backTranslations[lang] = back;
+          checks = [...checks, ...validateBackTranslation(cue.text, back, glossary)];
+        } catch {
+          checks.push({ code: 'back-failed', label: '回譯核對失敗', detail: '' });
+        }
+      }
+      cue.translationChecks[lang] = checks;
+      cue.translationStatus[lang] = checks.length ? 'check' : 'ok';
+      if (checks.length) checkCount++;
+      translated++;
+    } catch (err) {
+      cue.translations[lang] = '';
+      cue.translationStatus[lang] = 'failed';
+      cue.translationChecks[lang] = [{ code: 'failed', label: '未翻譯', detail: String(err?.message || err || '') }];
+      failed++;
+      checkCount++;
+    }
+    done++;
+    onProgress({ done, total: jobs.length, percent: jobs.length ? done / jobs.length * 100 : 100, lang, cue });
+    if (options.onCue) options.onCue(cue, lang);
+  }
+  return { cues: output, paused: false, total: jobs.length, done, translated, failed, checkCount };
+}
+
+export function translationCheckIssues(cues, targets = ['en', 'th'], glossary = []) {
+  const langs = normalizeTranslationTargets(targets);
+  const issues = [];
+  for (const cue of cues || []) {
+    for (const lang of langs) {
+      const status = cue.translationStatus?.[lang];
+      const translated = cue.translations?.[lang] || '';
+      if (!status && !translated) continue;
+      let checks = cue.translationChecks?.[lang];
+      if (!Array.isArray(checks)) checks = validateTranslation(cue.text, translated, lang, glossary);
+      if (status === 'stale') checks = [{ code: 'stale', label: '中文已改，待重翻', detail: '' }, ...checks];
+      if (status === 'failed' && !checks.length) checks = [{ code: 'failed', label: '未翻譯', detail: '' }];
+      if (!checks.length) continue;
+      issues.push({
+        id: uid('issue'),
+        category: 'translation',
+        cueId: cue.id,
+        start: cue.start,
+        lang,
+        term: TRANSLATION_LANGUAGES[lang].pairLabel,
+        original: cue.text,
+        translated,
+        backTranslation: cue.backTranslations?.[lang] || '',
+        suggestion: '',
+        reason: checks.map((c) => c.detail ? `${c.label}：${c.detail}` : c.label).join('，'),
+        checks,
+        status: 'pending',
+      });
+    }
+  }
+  return issues;
+}
+
+export function cuesToBilingualSrt(cues, lang) {
+  const target = normalizeTranslationTargets([lang])[0];
+  if (!target) return cuesToSrt(cues);
+  return (cues || [])
+    .filter((cue) => cue.text && cue.text.trim())
+    .map((cue, i) => {
+      const translated = cleanTranslationText(cue.translations?.[target], target);
+      const body = translated ? `${cleanCueText(cue.text)}\n${translated}` : cleanCueText(cue.text);
+      return `${i + 1}\n${formatSrtTime(cue.start)} --> ${formatSrtTime(Math.max(cue.end, cue.start + 0.1))}\n${body}`;
+    })
+    .join('\n\n') + '\n';
+}
+
+export function bilingualSrtDownload(cues, fileName = '字幕', lang = 'en') {
+  const target = normalizeTranslationTargets([lang])[0] || 'en';
+  const base = String(fileName || '字幕').replace(/\.[^.]+$/, '') || '字幕';
+  return {
+    filename: `${base}-${TRANSLATION_LANGUAGES[target].pairLabel}.srt`,
+    text: '\ufeff' + cuesToBilingualSrt(cues || [], target),
+    lang: target,
+  };
 }

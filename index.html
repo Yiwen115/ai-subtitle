@@ -93,17 +93,16 @@
         <p id="current-cue-label" class="note"></p>
 
         <details class="fold">
-          <summary>一鍵刪字幕裡的嗯啊</summary>
+          <summary>廢話精簡</summary>
           <div class="fold-body">
-            <p class="note">只刪字幕文字，不剪老師影片的聲音，刪除前先預覽，確認才套用</p>
-            <div class="check-list">
-              <label><input type="checkbox" id="filler-interjection" checked>嗯、啊、呃、欸、喔，預設刪這些</label>
-              <label><input type="checkbox" id="filler-repeat">重複詞，講兩次只留一次</label>
-              <label><input type="checkbox" id="filler-connector">句首那個、然後、就是說，有時是正常文法，不預設全刪</label>
+            <div class="check-list" role="radiogroup" aria-label="精簡強度">
+              <label><input type="radio" name="trim-level" value="conservative">保守，只刪嗯啊呃欸與重複詞</label>
+              <label><input type="radio" name="trim-level" value="concise" checked>精簡，再刪句首口語、對不對等贅句與重講前半句</label>
+              <label><input type="radio" name="trim-level" value="strong">強力精簡，再標記整句重複與離題候選，整句逐項確認</label>
             </div>
             <div class="button-row">
-              <button id="btn-filler-preview">預覽會刪什麼</button>
-              <button id="btn-filler-apply" class="primary" disabled>確認刪除</button>
+              <button id="btn-filler-preview">預覽精簡</button>
+              <button id="btn-filler-apply" class="primary" disabled>確認精簡</button>
             </div>
             <div id="filler-preview" class="preview-list"></div>
           </div>
@@ -165,7 +164,11 @@
   <!-- 4 匯出 -->
   <details id="step-export" class="section step-details">
     <summary><span class="step-no">4</span>匯出<span class="summary-hint">主要交付SRT</span></summary>
-    <button id="btn-export-srt" class="primary big" disabled>下載SRT字幕，UTF-8 with BOM</button>
+    <div class="button-row">
+      <button id="btn-export-srt" class="primary big" disabled>下載精簡版SRT</button>
+      <button id="btn-export-original-srt" class="big" disabled>下載原話版SRT</button>
+    </div>
+    <p class="note">皆UTF-8 with BOM</p>
     <p id="export-note" class="note"></p>
     <details class="fold">
       <summary>進階：其他格式</summary>

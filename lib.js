@@ -517,7 +517,17 @@ export function detectIssues(cues, glossary = []) {
     }
   }
 
-  const order = { term: 0, slip: 1, 'term-check': 2, filler: 3, quality: 4, format: 5 };
+  // 廢話精簡候選集中列在後面，強力整句只標記逐項確認
+  for (const item of trimPreview(cues, 'strong', glossary).items) {
+    const cue = cues.find((c) => c.id === item.cueId);
+    if (!cue) continue;
+    push('trim', cue, {
+      term: item.label, suggestion: item.wholeSentence ? '' : item.after,
+      action: item.wholeSentence ? 'delete-cue' : (item.after ? 'replace' : 'delete-cue'),
+      reason: `${item.reason}${item.wholeSentence ? '，整句刪除必須逐項確認，不會一鍵全刪' : ''}`,
+    });
+  }
+  const order = { term: 0, slip: 1, 'term-check': 2, trim: 3, filler: 4, quality: 5, format: 6 };
   return issues.sort((x, y) => order[x.category] - order[y.category] || x.start - y.start);
 }
 
@@ -525,6 +535,7 @@ export const ISSUE_CATEGORY_LABELS = {
   term: '疑似專有名詞錯誤（多半是AI同音聽錯）',
   slip: '疑似老師口誤（需要聽原音判斷）',
   'term-check': '專有名詞與數字確認',
+  trim: '廢話精簡候選（整句刪除逐項確認）',
   filler: '贅詞、重複與長停頓',
   quality: '字幕品質檢查',
   format: '數字、標點與繁體用字',
@@ -590,4 +601,230 @@ export function wordsToCues(words, maxChars = 24, pauseSec = 0.7) {
   }
   if (current) cues.push(current);
   return cues;
+}
+
+// ---------- 廢話精簡（只刪字幕文字，不剪影片聲音） ----------
+export const TRIM_LEVELS = {
+  conservative: { label: '保守', desc: '只刪嗯啊呃欸與重複詞' },
+  concise: { label: '精簡', desc: '再刪句首口語、對不對等贅句與重講前半句' },
+  strong: { label: '強力精簡', desc: '再標記整句重複與離題候選，整句逐項確認' },
+};
+
+const NEGATION_WORDS = ['沒有', '不要', '不能', '不是', '不會', '不可', '不該', '沒', '未', '無', '別', '勿', '不'];
+const CONDITION_WORDS = ['如果', '假如', '假設', '只要', '除非', '一旦', '若是', '要是'];
+const TAG_PHRASES = ['你知道嗎', '對不對', '是不是', '好不好', '懂不懂', '了解嗎'];
+const OFF_TOPIC_MARKERS = ['題外話', '順便一提', '順便說', '開玩笑', '哈哈', '我跟你們說', '我昨天', '昨天我', '我女兒', '我兒子', '我太太', '我先生', '吃飯', '喝咖啡', '天氣真', '塞車', '停車位'];
+
+function stripTagPhrases(text) {
+  let t = text;
+  for (const tag of TAG_PHRASES) t = t.split(tag).join('');
+  return t;
+}
+
+// 受保護內容：詞庫專有名詞、數字、年份、否定詞、條件句關鍵詞，精簡不可刪掉
+export function protectedTokens(text, glossary = []) {
+  const tokens = [];
+  for (const term of glossary) if (term && text.includes(term)) tokens.push(term);
+  const numRe = /(?:19|20)\d{2}\s*年|\d+(?:[.,]\d+)?\s*(?:%|％|元|分鐘|小時|天|週|個月|年|次|人|個|學分|分|秒)?|[一二三四五六七八九十百千萬]+(?:年|月|日|天|週|分鐘|小時|次|人|個|學分|分|秒|元)/g;
+  let m;
+  while ((m = numRe.exec(text)) !== null) if (m[0].trim()) tokens.push(m[0].trim());
+  const noTags = stripTagPhrases(text);
+  for (const w of [...NEGATION_WORDS, ...CONDITION_WORDS]) {
+    const count = noTags.split(w).length - 1;
+    for (let i = 0; i < count; i++) tokens.push(w);
+  }
+  return tokens;
+}
+
+function protectedPreserved(before, after, glossary = []) {
+  const need = protectedTokens(before, glossary);
+  const pool = protectedTokens(after, glossary);
+  for (const token of need) {
+    const idx = pool.indexOf(token);
+    if (idx < 0) return false;
+    pool.splice(idx, 1);
+  }
+  return true;
+}
+
+function removeRestartPrefix(text, removed) {
+  const segments = text.split('，');
+  if (segments.length < 2) return text;
+  const kept = [];
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i].trim();
+    const later = segments.slice(i + 1).join('，');
+    const probe = seg.slice(0, Math.min(8, seg.length));
+    // 講到一半重講：前半句是後面完整句子的開頭，刪前半句
+    if (seg.length >= 4 && later.startsWith(probe) && later.length > seg.length) {
+      removed.push({ word: seg, count: 1, category: 'restart' });
+      continue;
+    }
+    kept.push(segments[i]);
+  }
+  return kept.join('，');
+}
+
+export function trimText(text, level = 'conservative', glossary = []) {
+  const original = cleanCueText(text);
+  const removed = [];
+  // 第一階段：保守（嗯啊呃欸＋重複詞）
+  let stage = cleanFillersFromText(original, ['interjection', 'repeat']);
+  let current = stage.text;
+  removed.push(...stage.removed.map((r) => ({ ...r, category: r.category || 'filler' })));
+  if (!protectedPreserved(original, current, glossary)) { current = original; removed.length = 0; }
+  if (level === 'conservative') return { text: current, removed };
+
+  // 第二階段：精簡（句首口語、贅句標籤、重講前半句）
+  const beforeStage2 = current;
+  const stage2Removed = [];
+  let t = current;
+  t = removeRestartPrefix(t, stage2Removed);
+  const connectorStage = cleanFillersFromText(t, ['connector']);
+  t = connectorStage.text;
+  stage2Removed.push(...connectorStage.removed.map((r) => ({ ...r, category: 'connector' })));
+  for (const phrase of ['你知道嗎', '我跟你講', '我跟你們說', '就是說', '其實就是', '基本上', '反正']) {
+    const re = new RegExp(`(^|[，。；：])\\s*${phrase}[，、]?`, 'g');
+    t = t.replace(re, (match, p1) => { stage2Removed.push({ word: phrase, count: 1, category: 'connector' }); return p1 || ''; });
+  }
+  for (const tag of TAG_PHRASES) {
+    const re = new RegExp(`[，、]?\\s*${tag}(?=[，。？！]|$)`, 'g');
+    t = t.replace(re, () => { stage2Removed.push({ word: tag, count: 1, category: 'tag' }); return ''; });
+    const reHead = new RegExp(`^${tag}[，、]`, 'g');
+    t = t.replace(reHead, () => { stage2Removed.push({ word: tag, count: 1, category: 'tag' }); return ''; });
+  }
+  // 句首那個/然後後面直接接內容（既有connector只處理標點結尾，這裡補句首）
+  for (const w of ['那個', '然後']) {
+    const re = new RegExp(`^${w}(?=[\\u4e00-\\u9fff0-9])`);
+    if (re.test(t)) { t = t.replace(re, ''); stage2Removed.push({ word: w, count: 1, category: 'connector' }); }
+  }
+  t = cleanCueText(t);
+  if (protectedPreserved(original, t, glossary)) {
+    current = t;
+    removed.push(...stage2Removed);
+  } else {
+    current = beforeStage2;
+  }
+  return { text: current, removed };
+}
+
+const TRIM_CATEGORY_LABELS = {
+  filler: '語氣贅詞', connector: '句首口語', tag: '口語贅句', restart: '講到一半重講',
+  'duplicate-sentence': '整句重複', paraphrase: '同一意思連講兩次', 'off-topic': '明顯離題閒聊候選',
+};
+export { TRIM_CATEGORY_LABELS };
+
+// 廢話預覽：items逐項列出，autoApply=false的是強力整句候選，必須逐項確認
+export function trimPreview(cues, level = 'conservative', glossary = []) {
+  const items = [];
+  let wordCount = 0;
+  let charBefore = 0;
+  let charAfter = 0;
+  const restartCueIds = new Set();
+
+  // 跨句重講前半句（精簡以上）：前一句是下一句的開頭
+  if (level !== 'conservative') {
+    for (let i = 0; i < cues.length - 1; i++) {
+      const a = cleanCueText(cues[i].text);
+      const b = cleanCueText(cues[i + 1].text);
+      const probe = a.slice(0, Math.min(8, a.length));
+      if (a.length >= 4 && b.length > a.length && b.startsWith(probe) && protectedPreserved(a, b, glossary)) {
+        restartCueIds.add(cues[i].id);
+        items.push({
+          cueId: cues[i].id, start: cues[i].start, original: a, after: '',
+          category: 'restart', label: TRIM_CATEGORY_LABELS.restart,
+          reason: '這句講到一半，下一句從頭重講完整版，建議刪掉前半句',
+          wholeSentence: false, autoApply: true, removedWords: [a],
+        });
+        wordCount += 1;
+      }
+    }
+  }
+
+  for (const cue of cues) {
+    charBefore += cleanCueText(cue.text).length;
+    if (restartCueIds.has(cue.id)) continue;
+    const { text: after, removed } = trimText(cue.text, level, glossary);
+    charAfter += after.length;
+    if (removed.length && after !== cleanCueText(cue.text)) {
+      const cats = [...new Set(removed.map((r) => r.category || 'filler'))];
+      items.push({
+        cueId: cue.id, start: cue.start, original: cleanCueText(cue.text), after,
+        category: cats[0], label: cats.map((c) => TRIM_CATEGORY_LABELS[c] || c).join('、'),
+        reason: `可刪${removed.map((r) => r.word).join('、')}，只刪字幕文字不剪聲音`,
+        wholeSentence: false, autoApply: true, removedWords: removed.map((r) => r.word),
+      });
+      wordCount += removed.reduce((sum, r) => sum + (r.count || 1), 0);
+    }
+  }
+  // 重講前半句刪掉的字數也算進減少
+  for (const id of restartCueIds) {
+    const cue = cues.find((c) => c.id === id);
+    if (cue) charAfter += 0;
+  }
+
+  // 強力精簡：整句候選，只標記不自動刪
+  if (level === 'strong') {
+    for (let i = 0; i < cues.length; i++) {
+      const cue = cues[i];
+      const text = cleanCueText(cue.text);
+      if (!text || restartCueIds.has(cue.id)) continue;
+      let flagged = false;
+      for (let j = Math.max(0, i - 2); j < i && !flagged; j++) {
+        const prev = cleanCueText(cues[j].text);
+        const sim = similarity(prev, text);
+        if (sim >= 0.9 && protectedPreserved(text, prev, glossary)) {
+          items.push({
+            cueId: cue.id, start: cue.start, original: text, after: '',
+            category: 'duplicate-sentence', label: TRIM_CATEGORY_LABELS['duplicate-sentence'],
+            reason: `與${formatClock(cues[j].start)}那句幾乎整句重複，建議逐項確認後刪除這一句`,
+            wholeSentence: true, autoApply: false, removedWords: [text],
+          });
+          flagged = true;
+        } else if (sim >= 0.62 && text.length >= 8 && protectedPreserved(text, prev, glossary)) {
+          items.push({
+            cueId: cue.id, start: cue.start, original: text, after: '',
+            category: 'paraphrase', label: TRIM_CATEGORY_LABELS.paraphrase,
+            reason: `與${formatClock(cues[j].start)}那句意思高度重疊，可能是同一意思連講兩次，逐項確認後再決定刪不刪`,
+            wholeSentence: true, autoApply: false, removedWords: [text],
+          });
+          flagged = true;
+        }
+      }
+      if (!flagged) {
+        const marker = OFF_TOPIC_MARKERS.find((mk) => text.includes(mk));
+        const hasProtected = protectedTokens(text, glossary).length > 0;
+        if (marker && !hasProtected) {
+          items.push({
+            cueId: cue.id, start: cue.start, original: text, after: '',
+            category: 'off-topic', label: TRIM_CATEGORY_LABELS['off-topic'],
+            reason: `出現「${marker}」，可能是離題閒聊，逐項確認後再決定刪不刪`,
+            wholeSentence: true, autoApply: false, removedWords: [text],
+          });
+        }
+      }
+    }
+  }
+
+  items.sort((a, b) => a.start - b.start);
+  const autoItems = items.filter((it) => it.autoApply);
+  const wholeCandidates = items.filter((it) => it.wholeSentence);
+  return {
+    level, items, autoItems, wholeCandidates,
+    wordCount,
+    sentenceCount: new Set(autoItems.map((it) => it.cueId)).size,
+    wholeSentenceCount: wholeCandidates.length,
+    charBefore, charAfter, charSaved: Math.max(0, charBefore - charAfter),
+  };
+}
+
+// 套用一鍵精簡：只套用autoApply項目，強力整句候選不動
+export function applyTrim(cues, preview) {
+  const byId = new Map(preview.autoItems.map((it) => [it.cueId, it]));
+  return cues
+    .map((cue) => {
+      const item = byId.get(cue.id);
+      return item ? { ...cue, text: item.after } : cue;
+    })
+    .filter((cue) => cue.text && cue.text.trim());
 }

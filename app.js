@@ -3,6 +3,7 @@ import {
   cuesToSrt, cuesToVtt, cuesToTxt, parseSrt, parseTxtTranscript,
   normalizeCues, parseGlossary, highlightSegments,
   fillerPreview, cleanFillersFromText, detectIssues, ISSUE_CATEGORY_LABELS,
+  trimPreview, applyTrim, TRIM_LEVELS,
   issuesToTxt, chapterCandidates, chaptersToTxt, wordsToCues,
 } from './lib.js';
 
@@ -23,7 +24,7 @@ const els = {
 
 const state = {
   files: [], currentFile: null, objectUrl: null, duration: 0,
-  cues: [], originalCues: [], issues: [], chapters: [],
+  cues: [], originalCues: [], preTrimCues: [], issues: [], chapters: [],
   undoStack: [], worker: null, audioData: null, nextBlock: 0, totalBlocks: 0,
   transcribing: false, loopCueId: null, fillerPlan: null, replacePlan: null,
   startedAt: 0, completedBlocks: 0,
@@ -82,7 +83,7 @@ function autosave() {
   if (key) {
     try {
       localStorage.setItem(key, JSON.stringify({
-        cues: state.cues, originalCues: state.originalCues,
+        cues: state.cues, originalCues: state.originalCues, preTrimCues: state.preTrimCues,
         issues: state.issues, chapters: state.chapters, savedAt: Date.now(),
       }));
     } catch { /* 空間不足時略過 */ }
@@ -99,6 +100,7 @@ function restoreSaved() {
     if (data.cues && data.cues.length) {
       state.cues = data.cues;
       state.originalCues = data.originalCues || [];
+      state.preTrimCues = data.preTrimCues || [];
       state.issues = data.issues || [];
       state.chapters = data.chapters || [];
       return true;
@@ -339,6 +341,7 @@ function highlightHtml(text) {
 function renderCues() {
   const has = state.cues.length > 0;
   $('btn-export-srt').disabled = !has;
+  $('btn-export-original-srt').disabled = !(has || state.preTrimCues.length || state.originalCues.length);
   $('btn-export-vtt').disabled = !has;
   $('btn-export-txt').disabled = !has;
   if (!has) {
@@ -496,38 +499,33 @@ $('btn-replace-preview').addEventListener('click', () => {
   });
 });
 
-// ---------- 一鍵刪贅詞 ----------
-function selectedFillerCategories() {
-  const cats = [];
-  if ($('filler-interjection').checked) cats.push('interjection');
-  if ($('filler-repeat').checked) cats.push('repeat');
-  if ($('filler-connector').checked) cats.push('connector');
-  return cats;
+// ---------- 廢話精簡（只刪字幕文字，不剪聲音） ----------
+function selectedTrimLevel() {
+  return document.querySelector('input[name="trim-level"]:checked')?.value || 'concise';
 }
 $('btn-filler-preview').addEventListener('click', () => {
-  const cats = selectedFillerCategories();
-  if (!cats.length) { els.fillerPreview.innerHTML = '<p class="note">先勾選要刪除的類別</p>'; return; }
-  state.fillerPlan = { cats, ...fillerPreview(state.cues, cats) };
-  const { affected, counts, total } = state.fillerPlan;
-  if (!total) {
-    els.fillerPreview.innerHTML = '<p class="note">目前字幕沒有偵測到勾選類別的贅詞，不用刪</p>';
+  const level = selectedTrimLevel();
+  state.fillerPlan = trimPreview(state.cues, level, glossary());
+  const plan = state.fillerPlan;
+  if (!plan.items.length) {
+    els.fillerPreview.innerHTML = '<p class="note">沒有偵測到可精簡的廢話</p>';
     els.btnFillerApply.disabled = true;
     return;
   }
-  const countText = Object.entries(counts).map(([w, n]) => `${w}共${n}個`).join('、');
-  els.fillerPreview.innerHTML = `<p><strong>預覽：共刪${total}個，${countText}，影響${affected.length}句</strong>，確認後才套用，只刪字幕文字不剪聲音</p>` +
-    affected.slice(0, 30).map((a) => `<div class="preview-item"><span class="issue-time">${formatClock(a.start)}</span><br><span class="before">刪前：${a.before}</span><br><span class="after">刪後：${a.after || '（整句只剩贅詞，將移除這句）'}</span></div>`).join('') +
-    (affected.length > 30 ? `<p class="note">只顯示前30句，實際影響${affected.length}句</p>` : '');
-  els.btnFillerApply.disabled = false;
+  const wholeNote = plan.wholeSentenceCount
+    ? `，另有整句候選${plan.wholeSentenceCount}句，只會列進後面確認逐項決定，不一鍵全刪` : '';
+  els.fillerPreview.innerHTML =
+    `<p><strong>${TRIM_LEVELS[level].label}預覽：刪${plan.wordCount}個詞、影響${plan.sentenceCount}句、字數少${plan.charSaved}字</strong>${wholeNote}，只刪字幕文字不剪聲音</p>` +
+    plan.items.slice(0, 30).map((a) => `<div class="preview-item"><span class="issue-time">${formatClock(a.start)}｜${a.label}${a.wholeSentence ? '（逐項確認）' : ''}</span><br><span class="before">刪前：${a.original}</span><br><span class="after">刪後：${a.after || '（整句刪除候選）'}</span></div>`).join('') +
+    (plan.items.length > 30 ? `<p class="note">只顯示前30項，實際${plan.items.length}項，完整清單在後面確認</p>` : '');
+  els.btnFillerApply.disabled = plan.autoItems.length === 0;
 });
 els.btnFillerApply.addEventListener('click', () => {
   if (!state.fillerPlan) return;
-  pushUndo('一鍵刪贅詞');
-  const cats = state.fillerPlan.cats;
-  state.cues = state.cues
-    .map((cue) => ({ ...cue, text: cleanFillersFromText(cue.text, cats).text }))
-    .filter((cue) => cue.text);
-  els.fillerPreview.innerHTML = `<p class="note">已刪除${state.fillerPlan.total}個贅詞，可用復原上一步或還原辨識原稿找回</p>`;
+  pushUndo('廢話精簡');
+  if (!state.preTrimCues.length) state.preTrimCues = JSON.parse(JSON.stringify(state.cues));
+  state.cues = applyTrim(state.cues, state.fillerPlan);
+  els.fillerPreview.innerHTML = `<p class="note">已精簡，字數少${state.fillerPlan.charSaved}字，整句候選未自動刪，可復原或還原原稿，原話版與精簡版SRT都能下載</p>`;
   state.fillerPlan = null;
   els.btnFillerApply.disabled = true;
   renderAll(); autosave();
@@ -581,7 +579,7 @@ function renderIssues() {
       <p class="issue-meta">${issue.reason}</p>
       <div class="issue-actions">
         <button class="small" data-act="keep">保留原話</button>
-        ${issue.suggestion ? '<button class="small" data-act="apply">改成建議</button>' : ''}
+        ${issue.suggestion || issue.action === 'delete-cue' ? `<button class="small" data-act="apply">${issue.action === 'delete-cue' ? '刪除整句' : '改成建議'}</button>` : ''}
         <input type="text" placeholder="自己修改成這一句" value="">
         <button class="small" data-act="custom">套用自己修改</button>
         <button class="small" data-act="teacher">需老師確認</button>
@@ -594,9 +592,11 @@ function renderIssues() {
         if (act === 'keep') issue.status = 'keep';
         else if (act === 'teacher') issue.status = 'teacher';
         else if (act === 'cut') issue.status = 'cut';
-        else if (act === 'apply' && cue && issue.suggestion) {
-          pushUndo('確認清單改成建議');
-          cue.text = cleanCueText(issue.suggestion);
+        else if (act === 'apply' && cue && (issue.suggestion || issue.action === 'delete-cue')) {
+          pushUndo(issue.action === 'delete-cue' ? '確認清單刪除整句' : '確認清單改成建議');
+          if (!state.preTrimCues.length) state.preTrimCues = JSON.parse(JSON.stringify(state.cues));
+          if (issue.action === 'delete-cue') state.cues = state.cues.filter((c) => c.id !== cue.id);
+          else cue.text = cleanCueText(issue.suggestion);
           issue.status = 'applied';
           renderCues();
         } else if (act === 'custom' && cue) {
@@ -660,8 +660,15 @@ $('btn-export-srt').addEventListener('click', () => {
   setCurrentStep(4);
   // UTF-8 with BOM：開頭加 \ufeff，Windows與摩課師後台讀中文不亂碼
   const blob = new Blob(['\ufeff' + cuesToSrt(state.cues)], { type: 'text/plain;charset=utf-8' });
-  download(blob, `${baseName()}-字幕.srt`);
-  els.exportNote.textContent = `已下載${baseName()}-字幕.srt，共${state.cues.length}句，UTF-8 with BOM，標示符號不會寫進正式字幕`;
+  download(blob, `${baseName()}-精簡版字幕.srt`);
+  els.exportNote.textContent = `已下載精簡版SRT，共${state.cues.length}句，UTF-8 with BOM`;
+});
+$('btn-export-original-srt').addEventListener('click', () => {
+  setCurrentStep(4);
+  const source = state.preTrimCues.length ? state.preTrimCues : (state.originalCues.length ? state.originalCues : state.cues);
+  const blob = new Blob(['\ufeff' + cuesToSrt(source)], { type: 'text/plain;charset=utf-8' });
+  download(blob, `${baseName()}-原話版字幕.srt`);
+  els.exportNote.textContent = `已下載原話版SRT，共${source.length}句，UTF-8 with BOM`;
 });
 $('btn-export-vtt').addEventListener('click', () => {
   download(new Blob(['\ufeff' + cuesToVtt(state.cues)], { type: 'text/plain;charset=utf-8' }), `${baseName()}-字幕.vtt`);

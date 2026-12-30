@@ -8,7 +8,7 @@ import {
   autoProcessCues, srtDownload, formatAutoProgress, runAutoQueue,
   parseGlossaryEntries, normalizeTranslationTargets, TRANSLATION_LANGUAGES,
   translateCues, translationCheckIssues, bilingualSrtDownload,
-  validateTranslation, cleanTranslationText, naturalSegmentCues,
+  validateTranslation, cleanTranslationText, naturalSegmentCues, detectCueGaps, estimateEtaSeconds,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -27,6 +27,7 @@ const els = {
   issueList: $('issue-list'), issuesSummary: $('issues-summary'), btnExportIssues: $('btn-export-issues'),
   chapterList: $('chapter-list'), btnExportChapters: $('btn-export-chapters'),
   exportNote: $('export-note'), exportList: $('export-list'),
+  cloudUrl: $('cloud-url-input'), btnSaveCloud: $('btn-save-cloud'), cloudStatus: $('cloud-status'),
 };
 
 const state = {
@@ -34,7 +35,8 @@ const state = {
   cues: [], originalCues: [], preTrimCues: [], issues: [], chapters: [],
   undoStack: [], worker: null, audioData: null, nextBlock: 0, totalBlocks: 0,
   transcribing: false, loopCueId: null, fillerPlan: null, replacePlan: null,
-  startedAt: 0, completedBlocks: 0,
+  startedAt: 0, completedBlocks: 0, progressKey: '', progressStartedAt: 0,
+  cloudUrl: (() => { try { return localStorage.getItem('ai-subtitle:cloud-url') || ''; } catch { return ''; } })(),
   autoRunning: false, autoPaused: false, autoPauseRequested: false, autoNextIndex: 0,
   jobResolve: null, jobAuto: false, cancelRequested: false, decoding: false,
   importedName: '', translating: false, translationPaused: false,
@@ -387,14 +389,24 @@ function setProgress(text, ratio) {
   if (ratio != null) els.progressBar.style.width = `${Math.min(100, Math.max(0, ratio * 100))}%`;
 }
 function progressPhase(phase, ratio = null, block = null, totalBlocks = null) {
+  const key = `${state.currentIndex}|${phase}`;
+  if (key !== state.progressKey || (ratio != null && ratio <= 0.02)) {
+    state.progressKey = key;
+    state.progressStartedAt = Date.now();
+  }
+  const working = /中$/.test(phase) && ratio != null && ratio < 1;
+  const etaSeconds = working
+    ? estimateEtaSeconds({ done: ratio * 100, total: 100, elapsedMs: Date.now() - state.progressStartedAt })
+    : undefined;
+  const unit = phase.includes('翻譯') ? '句' : '段';
   const text = state.autoRunning
     ? formatAutoProgress({
       index: Math.max(0, state.currentIndex), total: state.files.length || 1,
-      phase, percent: ratio == null ? null : ratio * 100, block, totalBlocks,
+      phase, percent: ratio == null ? null : ratio * 100, block, totalBlocks, etaSeconds, unit,
     })
     : formatAutoProgress({
       index: 0, total: 1, phase,
-      percent: ratio == null ? null : ratio * 100, block, totalBlocks,
+      percent: ratio == null ? null : ratio * 100, block, totalBlocks, etaSeconds, unit,
     });
   setProgress(text, ratio);
 }
@@ -485,6 +497,30 @@ async function startTranscription(fromBlock = 0, options = {}) {
     renderFileQueue();
   }
   state.nextBlock = fromBlock;
+  if (cloudBase()) {
+    const cloud = await cloudTranscribe(fromBlock);
+    if (cloud.ok) {
+      if (state.jobAuto) {
+        state.cues = normalizeCues(state.cues);
+        syncCurrentResult();
+        renderCues();
+        autosave();
+      } else {
+        finishCues(true, state.cues.length ? '完成' : '失敗');
+        progressPhase(state.cues.length ? '完成' : '失敗', 1);
+      }
+      resolveJob({ status: 'complete' });
+      return outcomePromise;
+    }
+    if (cloud.paused || state.cancelRequested) {
+      progressPhase('已中斷', null);
+      finishCues(false, '已中斷');
+      resolveJob({ status: 'paused' });
+      return outcomePromise;
+    }
+    fromBlock = cloud.nextBlock;
+    state.nextBlock = fromBlock;
+  }
   const worker = startWorker();
   const audioCopy = state.audioData.slice();
   const [modelId, mode] = els.model.value.split('|');
@@ -568,6 +604,10 @@ function onWorkerMessage(event) {
 function finishCues(complete, status) {
   const normalized = normalizeCues(state.cues);
   state.cues = naturalSegmentCues(normalized, glossary());
+  state.issues = [
+    ...detectIssues(state.cues, glossary()),
+    ...translationCheckIssues(state.cues, translationTargets(), glossaryEntries()),
+  ];
   if (complete || state.cues.length) {
     if (!state.originalCues.length || complete) {
       state.originalCues = JSON.parse(JSON.stringify(normalized));
@@ -581,7 +621,98 @@ function finishCues(complete, status) {
   if (state.cues.length && !state.autoRunning) openWorkSteps();
 }
 
-// ---------- 免費翻譯：Chrome內建優先，否則瀏覽器端模型 ----------
+
+// ---------- 免費雲端加速（Cloudflare Workers AI，失敗自動退回本機） ----------
+function cloudBase() {
+  return String(state.cloudUrl || '').trim().replace(/\/+$/, '');
+}
+async function cloudFetch(path, body) {
+  const res = await fetch(`${cloudBase()}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `雲端${res.status}`);
+    err.code = data.code || (res.status === 429 ? 'quota' : 'cloud');
+    throw err;
+  }
+  return data;
+}
+function cloudFallbackNote(err) {
+  setProgress(err?.code === 'quota' ? '雲端額度用完，改本機' : '雲端失敗，改本機', null);
+}
+els.cloudUrl.value = state.cloudUrl;
+els.btnSaveCloud.addEventListener('click', async () => {
+  state.cloudUrl = els.cloudUrl.value.trim().replace(/\/+$/, '');
+  try { localStorage.setItem('ai-subtitle:cloud-url', state.cloudUrl); } catch {}
+  if (!state.cloudUrl) { els.cloudStatus.textContent = '已清空，用本機'; return; }
+  els.cloudStatus.textContent = '檢查中';
+  try {
+    const res = await fetch(`${cloudBase()}/health`);
+    const data = await res.json().catch(() => ({}));
+    els.cloudStatus.textContent = res.ok && data.ok ? '雲端可用' : '雲端無回應';
+  } catch {
+    els.cloudStatus.textContent = '雲端無回應';
+  }
+});
+
+function encodeWavBase64(samples, rate = 16000) {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+  writeStr(0, 'RIFF'); view.setUint32(4, 36 + samples.length * 2, true); writeStr(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  writeStr(36, 'data'); view.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+// 雲端逐段辨識，成功回true；失敗回false並保留已完成段落給本機接續
+async function cloudTranscribe(fromBlock = 0) {
+  const rate = 16000;
+  const blockSeconds = 120;
+  const totalBlocks = Math.ceil(state.audioData.length / (blockSeconds * rate));
+  state.totalBlocks = totalBlocks;
+  for (let block = fromBlock; block < totalBlocks; block++) {
+    if (state.cancelRequested) return { ok: false, paused: true, nextBlock: block };
+    progressPhase('雲端辨識中', block / totalBlocks, block + 1, totalBlocks);
+    const from = block * blockSeconds * rate;
+    const slice = state.audioData.subarray(from, Math.min(state.audioData.length, from + blockSeconds * rate));
+    try {
+      const data = await cloudFetch('/transcribe', { audio: encodeWavBase64(slice, rate) });
+      const chunks = (data.segments || []).map((seg) => ({
+        start: seg.start + from / rate,
+        end: seg.end + from / rate,
+        text: toTraditional(seg.text || ''),
+      })).filter((c) => c.text);
+      state.cues = normalizeCues([...state.cues, ...chunks]);
+      state.completedBlocks = block + 1;
+      state.nextBlock = block + 1;
+      syncCurrentResult();
+      renderCues();
+      autosave();
+      progressPhase('雲端辨識中', (block + 1) / totalBlocks, block + 1, totalBlocks);
+    } catch (err) {
+      cloudFallbackNote(err);
+      return { ok: false, nextBlock: block };
+    }
+  }
+  return { ok: true, nextBlock: totalBlocks };
+}
+
+// ---------- 免費翻譯：雲端優先，Chrome內建次之，否則瀏覽器端模型 ----------
 async function chromeTranslate(text, source, target) {
   if (!('Translator' in self) || !self.Translator?.availability || !self.Translator?.create) {
     throw new Error('Chrome Translator不可用');
@@ -651,11 +782,46 @@ function workerTranslate(text, source, target) {
 }
 
 async function translateDirection(text, source, target) {
+  if (cloudBase()) {
+    try {
+      const data = await cloudFetch('/translate', { texts: [text], source, target });
+      if (data.texts?.[0]) return data.texts[0];
+      throw new Error('雲端翻譯失敗');
+    } catch (err) {
+      cloudFallbackNote(err);
+    }
+  }
   try {
     return await chromeTranslate(text, source, target);
   } catch (chromeError) {
     if (state.cancelRequested) throw chromeError;
     return workerTranslate(text, source, target);
+  }
+}
+
+
+function workerTranslateBatch(texts, source, target) {
+  const worker = ensureTranslationWorker();
+  const id = ++state.translationSeq;
+  return new Promise((resolve, reject) => {
+    state.translationPending.set(id, { resolve, reject });
+    worker.postMessage({ type: 'translate-batch', id, texts, source, target });
+  });
+}
+async function batchTranslateDirection(texts, source, target) {
+  if (cloudBase()) {
+    try {
+      const data = await cloudFetch('/translate', { texts, source, target });
+      if (Array.isArray(data.texts) && data.texts.length === texts.length) return data.texts;
+      throw new Error('雲端翻譯失敗');
+    } catch (err) {
+      cloudFallbackNote(err);
+    }
+  }
+  try {
+    return await Promise.all(texts.map((text) => chromeTranslate(text, source, target)));
+  } catch {
+    return workerTranslateBatch(texts, source, target);
   }
 }
 
@@ -679,6 +845,7 @@ async function translateCurrent(options = {}) {
       (text, lang) => translateDirection(text, 'zh', lang),
       {
         glossary: glossaryEntries(),
+        batchTranslator: (texts, lang) => batchTranslateDirection(texts, 'zh', lang),
         force: Boolean(options.force),
         onlyCueId: options.onlyCueId || null,
         backTranslator: (text, lang) => translateDirection(text, lang, 'zh'),
@@ -920,7 +1087,7 @@ els.importInput.addEventListener('change', async () => {
   state.originalCues = JSON.parse(JSON.stringify(parsed));
   state.cues = naturalSegmentCues(parsed, glossary());
   state.preTrimCues = [];
-  state.issues = [];
+  state.issues = detectIssues(state.cues, glossary());
   state.chapters = [];
   if (!state.currentFile) state.importedName = file.name;
   for (const cue of state.cues) {
@@ -1044,6 +1211,23 @@ function renderCues() {
       btn.addEventListener('click', () => cueAction(btn.dataset.act, cue, i));
     });
     els.cueList.appendChild(row);
+    const next = state.cues[i + 1];
+    if (next) {
+      const gap = detectCueGaps([cue, next])[0];
+      if (gap && gap.seconds >= 0.3) {
+        const gapRow = document.createElement('div');
+        gapRow.className = `gap-row${gap.large ? ' gap-large' : ''}`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = `空檔${gap.seconds.toFixed(1)}秒`;
+        btn.addEventListener('click', () => {
+          if (els.video.src) { els.video.currentTime = gap.start; els.video.play(); }
+          document.querySelector(`[data-cue-id="${next.id}"]`)?.scrollIntoView({ block: 'center' });
+        });
+        gapRow.appendChild(btn);
+        els.cueList.appendChild(gapRow);
+      }
+    }
   });
   updateBusyButtons();
 }

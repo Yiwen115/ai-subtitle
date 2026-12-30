@@ -170,3 +170,9 @@ footer { padding-top: 20px; padding-bottom: 44px; color: var(--muted); font-size
 @media (max-width: 860px) {
   #step-export > .button-row { grid-template-columns: 1fr; }
 }
+
+.gap-row { display: flex; align-items: center; gap: 12px; padding: 6px 0 6px 58px; color: var(--muted); font-size: 14px; }
+.gap-row button { font: inherit; color: inherit; background: none; border: none; border-bottom: 1px dashed var(--line); cursor: pointer; padding: 2px 0; }
+.gap-row.gap-large { color: #8a2a12; font-weight: 800; background: #fdf3ec; }
+.gap-row.gap-large button { color: #8a2a12; border-bottom-color: #8a2a12; }
+@media (max-width: 860px) { .gap-row { padding-left: 44px; } }

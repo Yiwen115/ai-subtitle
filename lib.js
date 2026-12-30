@@ -268,12 +268,30 @@ export function splitLongCues(cues, maxChars = MAX_CHINESE_LINE_CHARS) {
 
 // ---------- 自然斷句：先接碎句，再依語意重切，中文一行最多15字 ----------
 export const MAX_CHINESE_LINE_CHARS = 15;
-const BREAK_BEFORE_WORDS = ['可是', '但是', '所以', '因此', '因為', '後來', '然後', '而且', '如果', '接下來', '最後', '不過', '只是', '其實', '另外', '同時', '於是', '結果', '這時', '當時'];
+const BREAK_BEFORE_WORDS = ['可是', '但是', '所以', '因此', '因為', '後來', '然後', '而且', '如果', '接下來', '最後', '之後', '不過', '只是', '其實', '另外', '同時', '於是', '結果', '這時', '當時'];
 const ORPHAN_SEGMENTS = new Set(['的', '了', '之後', '所以', '因此', '可是', '但是', '因為', '後來', '然後', '而且', '如果', '這個', '那個', '就是', '還有', '或是']);
 const BAD_START_CHARS = new Set(['的', '了', '嗎', '呢', '吧', '啊', '喔', '哦', '嗯', '呃', '欸']);
-const BAD_END_WORDS = ['所以', '因此', '可是', '但是', '因為', '而且', '如果', '然後', '後來', '這個', '那個', '一個', '是', '在', '把', '被', '給', '跟', '和', '與', '或', '而', '就', '也', '都', '還', '更', '很', '最', '不', '沒', '未'];
+const BAD_END_WORDS = ['所以', '因此', '可是', '但是', '因為', '而且', '如果', '然後', '後來', '這個', '那個', '一個', '是', '在', '有', '把', '被', '給', '跟', '和', '與', '或', '而', '就', '也', '都', '還', '更', '很', '最', '不', '沒', '未'];
 
-const COMMON_WORDS = '重要 直接 完成 課程 影片 上傳 平台 方法 同學 常常 忘記 練習 討論 問題 內容 單元 生命 律動 文字 今天 大家 我們 你們 他們 這個 那個 已經 可以 應該 需要 開始 結束 介紹 說明 觀察 記錄 學習 學生 老師 學校 政府 公司 價值 財寶 歸屬 西班牙 奧德賽 船艦 船東 認為 宣稱 找到 屬於 政府 課堂 教學 研究 資料 結果 原因 影響 關係 過程 方式 目標 活動 作業 考試 成績 時間 地方 東西 事情 情況 環境 文化 歷史 社會 經濟 科技 教育 科學 藝術 音樂 電影 故事 人物 世界 國家 城市 生活 工作 家庭 朋友 孩子 父母 問題 回答 提問 思考 理解 記憶 注意 選擇 決定 改變 增加 減少 提高 降低 發展 進步 成功 失敗 機會 挑戰 困難 簡單 複雜 清楚 明白 知道 覺得 希望 喜歡 需要 想要 必須 能夠 將會 正在 之後 之前 現在 未來 過去 每年 每天 每週 第一 第二 第三 最後 接下來 首先 然後 所以 因此 可是 但是 因為 而且 如果 雖然 儘管 不過 只是 其實 另外 同時 於是 結果 這時 當時 後來'.split(' ');
+const COMMON_WORDS = '重要 直接 完成 課程 影片 上傳 平台 方法 同學 常常 忘記 練習 討論 問題 內容 單元 生命 律動 文字 今天 大家 我們 你們 他們 這個 那個 已經 可以 應該 需要 開始 結束 介紹 說明 觀察 記錄 學習 學生 老師 學校 政府 公司 價值 財寶 歸屬 西班牙 奧德賽 船艦 船東 認為 宣稱 找到 屬於 課堂 教學 研究 資料 結果 原因 影響 關係 過程 方式 目標 活動 作業 考試 成績 時間 地方 東西 事情 情況 環境 文化 歷史 社會 經濟 科技 教育 科學 藝術 音樂 電影 故事 人物 世界 國家 城市 生活 工作 家庭 朋友 孩子 父母 回答 提問 思考 理解 記憶 注意 選擇 決定 改變 增加 減少 提高 降低 發展 進步 成功 失敗 機會 挑戰 困難 簡單 複雜 清楚 明白 知道 覺得 希望 喜歡 想要 必須 能夠 將會 正在 之後 之前 現在 未來 過去 每年 每天 每週 第一 第二 第三 最後 接下來 首先 然後 所以 因此 可是 但是 因為 而且 如果 雖然 儘管 不過 只是 其實 另外 同時 於是 結果 這時 當時 後來 裡面 外面 上面 下面 前面 後面 應該屬於 可以找到 纏訟 纏送 五年 書法 文字生命 摩課師 專有名詞 字幕 翻譯 辨識 自然斷句'.split(' ');
+const REPORTING_VERBS = ['宣稱', '認為', '表示', '指出', '說明', '提到', '強調', '發現', '說'];
+const ACTION_VERBS = ['找到', '屬於', '歸屬', '完成', '開始', '結束', '介紹', '討論', '觀察', '記錄', '學習', '使用', '進行', '處理', '選擇', '決定', '改變', '增加', '減少', '提高', '發展', '知道', '覺得', '希望', '喜歡', '想要', '需要', '應該', '可以', '能夠', '必須'];
+const SUBJECT_START = /^(他們|我們|你們|大家|這個|這是|那是|這裡|那裡|老師|同學|學生|他|她|它)/;
+const INSTITUTION_START = /^[^，。、；：]{2,7}(公司|政府|學校|大學|研究所|博物館|銀行|醫院|平台)/;
+
+function wordBoundaries(text) {
+  const bounds = new Set([0, text.length]);
+  try {
+    if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+      const seg = new Intl.Segmenter('zh-Hant', { granularity: 'word' });
+      for (const part of seg.segment(text)) {
+        bounds.add(part.index);
+        bounds.add(part.index + part.segment.length);
+      }
+    }
+  } catch { /* 分詞不可用時只用詞組評分 */ }
+  return bounds;
+}
 function protectedSpans(text, glossary = []) {
   const spans = [];
   const terms = (glossary || []).map((g) => (typeof g === 'string' ? g : g?.term) || '')
@@ -295,46 +313,67 @@ function protectedSpans(text, glossary = []) {
   return spans;
 }
 
-function segmentTextCost(text, start, end, spans) {
+function segmentTextCost(text, start, end, spans, boundaries) {
   const raw = text.slice(start, end);
   const seg = cleanCueText(raw);
   const len = [...seg].length;
   if (!len || len > MAX_CHINESE_LINE_CHARS) return Infinity;
   const isLast = end >= text.length;
-  let cost = 6 + Math.pow(13 - len, 2) * 0.45;
-  if (len < 7) cost += (7 - len) * 16;
-  if (len <= 3) cost += 90;
-  if (ORPHAN_SEGMENTS.has(seg)) cost += 260;
-  if (start > 0 && BAD_START_CHARS.has(seg[0])) cost += 160;
-  if (start > 0 && BREAK_BEFORE_WORDS.some((w) => seg.startsWith(w))) cost -= 16;
-  if (start > 0 && /^(他們|我們|你們|大家|這個|這是|那是|他|她|它)/.test(seg) && len >= 8) cost -= 5;
-  if (start > 0 && /^是/.test(seg)) cost += 55;
-  // 機構或專名當新句主詞時，在它前面斷比較自然，例如奧德賽公司、西班牙政府
-  if (start > 0 && /^[^，。、；：]{2,6}(公司|政府|學校|大學|研究所|博物館|銀行|醫院)/.test(seg)) cost -= 14;
-  if (!isLast && /(價值|財寶|政府|公司|船艦|船東|學校|課程|內容|方法|問題|結果|時間|地方|東西)$/.test(seg)) cost -= 7;
-  if (!isLast && /(已經|正在|將會|可以|應該|能夠|需要|想要|會|能|要)$/.test(seg)) cost += 75;
-  // 「船的／這個」這種修飾語被切開不自然，但「找到的／所以」可以斷
-  if (!isLast && seg.endsWith('的') && /^(這個|那個|一個|這些|那些)/.test(text.slice(end))) cost += 75;
-  if (/[，、；：]$/.test(raw)) cost -= 20;
-  if (/[？！]$/.test(raw)) cost -= 28;
-  if (!isLast && /[，。、；：？！]/.test(text[end] || '')) cost += 70;
-  if (!isLast && BAD_END_WORDS.some((w) => seg.endsWith(w))) cost += 95;
-  if (!isLast && /(的|了)$/.test(seg)) cost -= 3;
-  // 不在專有名詞、數字單位、英文詞、書名中間斷開
+  const rest = text.slice(end);
+  // 目標約10字：太短碎、塞滿15字都貴，但語意斷點可以抵銷
+  let cost = 14 + Math.pow(len - 10, 2) * 1.15;
+  if (len < 6) cost += (6 - len) * 24;
+  if (len <= 3) cost += 130;
+  if (len >= 14) cost += (len - 13) * 12;
+  if (ORPHAN_SEGMENTS.has(seg)) cost += 320;
+  if (start > 0 && BAD_START_CHARS.has(seg[0])) cost += 200;
+  if (start > 0 && /^是/.test(seg)) cost += 80;
+  if (!isLast && BAD_START_CHARS.has(rest[0])) cost += 200;
+  if (!isLast && /^(公司|政府|大學|學校|研究所|博物館|銀行|醫院)/.test(rest)) cost += 140;
+  // 語意斷點加分：轉折詞前、主詞前、機構主詞前
+  if (start > 0 && BREAK_BEFORE_WORDS.some((w) => seg.startsWith(w))) cost -= 30;
+  if (start > 0 && SUBJECT_START.test(seg) && len >= 6) cost -= 14;
+  if (start > 0 && INSTITUTION_START.test(seg)) cost -= 20;
+  // 轉述動詞後接完整子句可斷：奧德賽公司宣稱／這是他們找到的
+  if (!isLast && REPORTING_VERBS.some((v) => seg.endsWith(v)) && (SUBJECT_START.test(rest) || BREAK_BEFORE_WORDS.some((w) => rest.startsWith(w)))) cost -= 26;
+  // 的字片語收尾後接轉折或主詞可斷：這是他們找到的／所以
+  if (!isLast && seg.endsWith('的') && (BREAK_BEFORE_WORDS.some((w) => rest.startsWith(w)) || SUBJECT_START.test(rest))) cost -= 18;
+  if (!isLast && /(價值|財寶|政府|公司|船艦|船東|學校|課程|內容|方法|問題|結果|時間|地方|東西|西班牙)$/.test(seg)) cost -= 9;
+  if (/[，、；：]$/.test(raw)) cost -= 34;
+  if (/[？！]$/.test(raw)) cost -= 40;
+  if (!isLast && /[，。、；：？！]/.test(rest[0] || '')) cost += 90;
+  // 強烈避免切開：修飾語、助動詞、動詞加受詞、的字片語
+  if (!isLast && BAD_END_WORDS.some((w) => seg.endsWith(w))) cost += 120;
+  if (!isLast && /(已經|正在|將會|能夠|必須)$/.test(seg)) cost += 85;
+  if (!isLast && /(應該|可以)$/.test(seg) && !/^(所以|因此|可是|但是)/.test(seg)) cost += 55;
+  if (!isLast && ACTION_VERBS.some((v) => seg.endsWith(v)) && !REPORTING_VERBS.some((v) => seg.endsWith(v)) && !/(應該|可以)$/.test(seg)) cost += 42;
+  if (!isLast && seg.endsWith('的') && /^(這個|那個|一個|這些|那些)/.test(rest)) cost += 95;
+  else if (!isLast && seg.endsWith('的') && !(BREAK_BEFORE_WORDS.some((w) => rest.startsWith(w)) || SUBJECT_START.test(rest))) cost += 72;
+  if (!isLast && /(之後|後來|再來|接下來)$/.test(seg) && start > 0) cost += 58;
+  if (!isLast && /^\d/.test(rest)) cost += 65;
+  if (!isLast && /(億|萬|元|分鐘|小時|學分)$/.test(seg)) cost -= 16;
+  if (!isLast && /^(有|是)/.test(rest) && start > 0) cost += 46;
+  if (!isLast && /(不能|不要|沒有|不是|不會|不可|都要|也要|還要)$/.test(seg)) cost += 78;
+  if (!isLast && /(這個|那個|一個|這些|那些|每|各|某)$/.test(seg)) cost += 110;
+  // Intl.Segmenter詞界：不在詞界斷開要付代價
+  if (!isLast && boundaries && !boundaries.has(end)) cost += 58;
   for (const [a, b] of spans) {
-    if (end > a && end < b) { cost += 180; break; }
+    if (end > a && end < b) { cost += 240; break; }
   }
-  if (isLast && len < 5 && text.length > MAX_CHINESE_LINE_CHARS) cost += (5 - len) * 22;
+  if (isLast && len < 5 && text.length > MAX_CHINESE_LINE_CHARS) cost += (5 - len) * 26;
   return cost;
 }
 
 // 把一整段中文切成每段最多15字的自然片段（不改字、不刪字，只去段首尾標點）
-export function naturalSplitText(text, glossary = []) {
+function naturalSplitParts(text, glossary = []) {
   const source = cleanCueText(String(text || '').replace(/\n+/g, ''));
   if (!source) return [];
-  if ([...source].length <= MAX_CHINESE_LINE_CHARS && !ORPHAN_SEGMENTS.has(source)) return [source];
+  if ([...source].length <= MAX_CHINESE_LINE_CHARS && !ORPHAN_SEGMENTS.has(source)) {
+    return [{ text: source, start: 0, end: source.length }];
+  }
   const chars = [...source];
   const spans = protectedSpans(source, glossary);
+  const boundaries = wordBoundaries(source);
   const n = chars.length;
   const dp = new Array(n + 1).fill(Infinity);
   const next = new Array(n + 1).fill(-1);
@@ -344,7 +383,7 @@ export function naturalSplitText(text, glossary = []) {
       if (dp[j] === Infinity && j < n) continue;
       const segLen = [...cleanCueText(chars.slice(i, j).join(''))].length;
       if (segLen > MAX_CHINESE_LINE_CHARS) continue;
-      const cost = segmentTextCost(source, i, j, spans) + (j < n ? dp[j] : 0);
+      const cost = segmentTextCost(source, i, j, spans, boundaries) + (j < n ? dp[j] : 0);
       if (cost < dp[i]) { dp[i] = cost; next[i] = j; }
     }
   }
@@ -352,21 +391,27 @@ export function naturalSplitText(text, glossary = []) {
   let i = 0;
   while (i < n && next[i] > i) {
     const part = cleanCueText(chars.slice(i, next[i]).join(''));
-    if (part) parts.push(part);
+    if (part) parts.push({ text: part, start: i, end: next[i] });
     i = next[i];
   }
   if (i < n) {
     const rest = cleanCueText(chars.slice(i).join(''));
-    if (rest) parts.push(rest);
+    if (rest) parts.push({ text: rest, start: i, end: n });
   }
   // 保底：任何一段仍超過15字就硬切，確保硬上限
   return parts.flatMap((part) => {
-    const c = [...part];
+    const c = [...part.text];
     if (c.length <= MAX_CHINESE_LINE_CHARS) return [part];
     const out = [];
-    for (let k = 0; k < c.length; k += MAX_CHINESE_LINE_CHARS) out.push(c.slice(k, k + MAX_CHINESE_LINE_CHARS).join(''));
+    for (let k = 0; k < c.length; k += MAX_CHINESE_LINE_CHARS) {
+      out.push({ text: c.slice(k, k + MAX_CHINESE_LINE_CHARS).join(''), start: part.start + k, end: Math.min(part.end, part.start + k + MAX_CHINESE_LINE_CHARS) });
+    }
     return out;
   });
+}
+
+export function naturalSplitText(text, glossary = []) {
+  return naturalSplitParts(text, glossary).map((part) => part.text);
 }
 
 // 匯出時中文逐行不超過15字
@@ -406,6 +451,27 @@ function allocateDurations(lengths, totalDuration) {
   return durations;
 }
 
+
+export const GAP_THRESHOLD_SECONDS = 1.5;
+export function detectCueGaps(cues, threshold = GAP_THRESHOLD_SECONDS) {
+  const sorted = [...(cues || [])].sort((a, b) => a.start - b.start);
+  const gaps = [];
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const seconds = sorted[i + 1].start - sorted[i].end;
+    if (seconds > 0.05) {
+      gaps.push({
+        afterCueId: sorted[i].id,
+        beforeCueId: sorted[i + 1].id,
+        start: sorted[i].end,
+        end: sorted[i + 1].start,
+        seconds: Math.round(seconds * 1000) / 1000,
+        large: seconds > threshold,
+      });
+    }
+  }
+  return gaps;
+}
+
 // 相鄰碎句先接成完整語意，再自然重切；時間依字數比例分配，總起訖不變
 export function naturalSegmentCues(cues, glossary = [], options = {}) {
   const sorted = (cues || [])
@@ -420,7 +486,7 @@ export function naturalSegmentCues(cues, glossary = [], options = {}) {
     const gap = prev ? cue.start - prev.end : 0;
     const sentenceEnd = prev && /[？！]$/.test(prev.text);
     const fragment = ORPHAN_SEGMENTS.has(cue.text) || [...cue.text].length < 5 || BAD_START_CHARS.has(cue.text[0]);
-    if (!block || ((gap > 2 || sentenceEnd) && !fragment)) blocks.push([cue]);
+    if (!block || ((gap > GAP_THRESHOLD_SECONDS || sentenceEnd) && !fragment)) blocks.push([cue]);
     else block.push(cue);
   }
   const out = [];
@@ -435,21 +501,45 @@ export function naturalSegmentCues(cues, glossary = [], options = {}) {
     }
     const cjkCount = (joined.match(/[\u3400-\u9fff]/g) || []).length;
     if (cjkCount < joined.length * 0.3) { out.push(...block); continue; }
-    const parts = naturalSplitText(joined, glossary);
+    const splitParts = naturalSplitParts(joined, glossary);
+    const parts = splitParts.map((part) => part.text);
     if (!parts.length) continue;
     const blockStart = block[0].start;
     const blockEnd = Math.max(block[block.length - 1].end, blockStart + parts.length * 0.5);
-    const durations = allocateDurations(parts.map((part) => [...part].length), blockEnd - blockStart);
+    // 時間自動對齊：每個字元對回原字幕時間位置，比例分配且保留原空檔，不重疊
+    const ranges = [];
+    {
+      let offset = 0;
+      for (const cue of block) {
+        if (offset > 0 && /[A-Za-z]$/.test(joined.slice(0, offset)) && /^[A-Za-z]/.test(cue.text)) offset += 1;
+        ranges.push({ from: offset, to: offset + cue.text.length, start: cue.start, end: cue.end });
+        offset += cue.text.length;
+      }
+    }
+    const timeAt = (offset, isEnd) => {
+      if (offset <= 0) return blockStart;
+      if (offset >= joined.length) return blockEnd;
+      for (const r of ranges) {
+        if (offset > r.from && offset < r.to) {
+          return r.start + (r.end - r.start) * ((offset - r.from) / Math.max(1, r.to - r.from));
+        }
+        if (offset === r.to) return isEnd ? r.end : (ranges[ranges.indexOf(r) + 1]?.start ?? r.end);
+        if (offset === r.from) return isEnd ? (ranges[ranges.indexOf(r) - 1]?.end ?? r.start) : r.start;
+      }
+      return blockEnd;
+    };
     const unusedOld = [...block];
     let cursor = blockStart;
-    parts.forEach((part, i) => {
-      const end = i === parts.length - 1 ? blockEnd : cursor + durations[i];
+    splitParts.forEach((splitPart, i) => {
+      const part = splitPart.text;
+      const start = i === 0 ? blockStart : Math.max(cursor, timeAt(splitPart.start, false));
+      const end = i === parts.length - 1 ? blockEnd : Math.max(start + 0.1, timeAt(splitPart.end, true));
       const oldIndex = unusedOld.findIndex((cue) => cue.text === part);
       const old = oldIndex >= 0 ? unusedOld.splice(oldIndex, 1)[0] : null;
       const cue = {
         id: block[i]?.id || uid(),
-        start: cursor,
-        end: Math.max(end, cursor + 0.1),
+        start,
+        end: Math.max(end, start + 0.1),
         text: part,
       };
       if (old?.translations && Object.keys(old.translations).length) {
@@ -700,8 +790,15 @@ export function detectIssues(cues, glossary = []) {
     if (fillerCount >= 2) {
       push('filler', cue, { term: `嗯啊${fillerCount}個`, reason: '嗯啊多' });
     }
-    if (next && next.start - cue.end > 2.5) {
-      push('filler', cue, { reason: `停頓${(next.start - cue.end).toFixed(1)}秒` });
+    if (next && next.start - cue.end > GAP_THRESHOLD_SECONDS) {
+      const gapSeconds = next.start - cue.end;
+      issues.push({
+        id: uid('issue'), category: 'gap', cueId: cue.id, nextCueId: next.id,
+        start: cue.end, original: cue.text, term: `空檔${gapSeconds.toFixed(1)}秒`,
+        suggestion: '', status: 'pending',
+        reason: `${formatClock(cue.end, true)}到${formatClock(next.start, true)}，空${gapSeconds.toFixed(1)}秒`,
+        gapStart: cue.end, gapEnd: next.start, gapSeconds: Math.round(gapSeconds * 1000) / 1000,
+      });
     }
 
     // 字幕品質
@@ -753,7 +850,7 @@ export function detectIssues(cues, glossary = []) {
       reason: item.reason,
     });
   }
-  const order = { term: 0, slip: 1, 'term-check': 2, trim: 3, filler: 4, quality: 5, format: 6 };
+  const order = { term: 0, slip: 1, 'term-check': 2, trim: 3, filler: 4, quality: 5, gap: 6, format: 7 };
   return issues.sort((x, y) => order[x.category] - order[y.category] || x.start - y.start);
 }
 
@@ -764,6 +861,7 @@ export const ISSUE_CATEGORY_LABELS = {
   trim: '重複句',
   filler: '嗯啊停頓',
   quality: '字幕品質',
+  gap: '空檔',
   format: '格式',
   translation: '翻譯待確認',
 };
@@ -1255,12 +1353,27 @@ export function srtDownload(cues, fileName = '字幕') {
   };
 }
 
-export function formatAutoProgress({ index = 0, total = 1, phase = '辨識中', percent = null, block = null, totalBlocks = null } = {}) {
+
+export function estimateEtaSeconds({ done = 0, total = 0, elapsedMs = 0 } = {}) {
+  if (!total || done <= 0 || done >= total || elapsedMs < 800) return null;
+  const perUnit = elapsedMs / 1000 / done;
+  const eta = perUnit * (total - done);
+  return Number.isFinite(eta) ? Math.max(1, Math.round(eta)) : null;
+}
+export function formatEta(etaSeconds) {
+  if (etaSeconds == null) return '預計計算中';
+  if (etaSeconds < 60) return `預計${etaSeconds}秒`;
+  const minutes = Math.round(etaSeconds / 60);
+  return `預計${minutes}分鐘`;
+}
+
+export function formatAutoProgress({ index = 0, total = 1, phase = '辨識中', percent = null, block = null, totalBlocks = null, etaSeconds = undefined, unit = '段' } = {}) {
   const parts = [];
   if (total > 1) parts.push(`${index + 1}/${total}支`);
   parts.push(phase);
-  if (block != null && totalBlocks) parts.push(`${block}/${totalBlocks}段`);
+  if (block != null && totalBlocks) parts.push(`${block}/${totalBlocks}${unit}`);
   if (percent != null) parts.push(`${Math.min(100, Math.max(0, Math.round(percent)))}%`);
+  if (etaSeconds !== undefined && percent != null && percent < 100) parts.push(formatEta(etaSeconds));
   return parts.join(' ');
 }
 
@@ -1514,10 +1627,9 @@ export function validateBackTranslation(source, backTranslated, glossary = []) {
 }
 
 function needsBackCheck(source, glossary, checks) {
-  if (checks.length) return true;
-  return extractProtectedTokens(source, glossary).length > 0
-    || sourceHasAny(source, NEGATION_SOURCE).length > 0
-    || sourceHasAny(source, CONDITION_SOURCE).length > 0;
+  // 加速：專有名詞、數字、否定、條件已由validateTranslation逐句檢查，
+  // 只有檢查出問題的句子才回譯，不全查
+  return checks.length > 0;
 }
 
 // translator(text, lang, cue)；backTranslator(text, lang, cue) 可選
@@ -1550,6 +1662,28 @@ export async function translateCues(cues, targets, translator, options = {}) {
   let translated = 0;
   let failed = 0;
   let checkCount = 0;
+  // 批次預翻：同語言每批8句一起送，失敗的批次退回逐句，不中斷整批
+  const batchResults = new Map();
+  if (options.batchTranslator && jobs.length > 1) {
+    const byLang = new Map();
+    for (const job of jobs) {
+      if (!byLang.has(job.lang)) byLang.set(job.lang, []);
+      byLang.get(job.lang).push(job);
+    }
+    for (const [lang, langJobs] of byLang) {
+      for (let i = 0; i < langJobs.length; i += 8) {
+        if (shouldPause()) break;
+        const chunk = langJobs.slice(i, i + 8);
+        try {
+          const texts = chunk.map((job) => protectTranslationText(job.cue.text, glossary).text);
+          const results = await options.batchTranslator(texts, lang);
+          if (Array.isArray(results) && results.length === chunk.length) {
+            chunk.forEach((job, k) => batchResults.set(job, results[k]));
+          }
+        } catch { /* 批次失敗就逐句翻 */ }
+      }
+    }
+  }
   for (const job of jobs) {
     if (shouldPause()) {
       return { cues: output, paused: true, total: jobs.length, done, translated, failed, checkCount };
@@ -1558,7 +1692,7 @@ export async function translateCues(cues, targets, translator, options = {}) {
     onProgress({ done, total: jobs.length, percent: jobs.length ? done / jobs.length * 100 : 100, lang, cue });
     try {
       const protectedText = protectTranslationText(cue.text, glossary);
-      const raw = await translator(protectedText.text, lang, cue);
+      const raw = batchResults.has(job) ? batchResults.get(job) : await translator(protectedText.text, lang, cue);
       const restored = restoreProtectedText(raw, protectedText.tokens);
       const text = cleanTranslationText(restored.text, lang);
       if (!text) throw new Error('譯文空白');

@@ -34,8 +34,8 @@
       <div>
         <label class="field-label" for="model-select">模型</label>
         <select id="model-select">
-          <option value="Xenova/whisper-small" selected>準確版</option>
-          <option value="Xenova/whisper-base">快速版</option>
+          <option value="Xenova/whisper-base" selected>快速版</option>
+          <option value="Xenova/whisper-small">準確版</option>
           <option value="Xenova/whisper-small|word">精準時間版</option>
         </select>
         <div class="language-row" aria-label="字幕語言">
@@ -61,6 +61,14 @@
         <div>
           <label class="field-label" for="glossary-input">詞庫</label>
           <textarea id="glossary-input" rows="6" placeholder="一行一個"></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="cloud-url-input">雲端網址</label>
+          <input id="cloud-url-input" type="url" placeholder="https://ai-subtitle-cloud.帳號.workers.dev">
+          <div class="button-row">
+            <button id="btn-save-cloud" class="primary">儲存雲端</button>
+            <span id="cloud-status" class="note" role="status"></span>
+          </div>
         </div>
         <div>
           <label class="field-label" for="delete-words-input">刪除詞</label>

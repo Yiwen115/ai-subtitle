@@ -1,26 +1,46 @@
-// 語音辨識 Web Worker：在瀏覽器本機執行 Whisper，影片與音檔不離開這台電腦
-// 第一次使用會從 Hugging Face 下載模型並存進瀏覽器快取，之後不用重抓
-import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2';
-
-env.allowLocalModels = false;
-env.useBrowserCache = true;
+// 語音辨識 Web Worker：瀏覽器本機執行Whisper，影片與音檔不離開這台電腦
+// 加速：優先Transformers.js v3 WebGPU，失敗退WASM，再失敗退v2量化版
+// 模型第一次下載後存瀏覽器快取，之後不重下載
 
 let transcriber = null;
 let loadedModel = '';
+let loadedDevice = '';
 
-async function loadModel(model) {
-  if (transcriber && loadedModel === model) return;
-  transcriber = await pipeline('automatic-speech-recognition', model, {
-    quantized: true,
-    progress_callback: (p) => {
-      if (p.status === 'progress' && p.file && p.file.endsWith('.onnx')) {
-        self.postMessage({ type: 'model-progress', file: p.file, progress: p.progress || 0, loaded: p.loaded || 0, total: p.total || 0 });
-      } else if (p.status === 'ready') {
-        self.postMessage({ type: 'model-ready' });
+async function loadModel(model, onProgress) {
+  if (transcriber && loadedModel === model) return loadedDevice;
+  const attempts = [];
+  if (typeof navigator !== 'undefined' && navigator.gpu) attempts.push({ version: 3, device: 'webgpu' });
+  attempts.push({ version: 3, device: 'wasm' }, { version: 2, device: 'wasm' });
+  let lastError = null;
+  for (const attempt of attempts) {
+    try {
+      if (attempt.version === 3) {
+        const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.2');
+        env.allowLocalModels = false;
+        env.useBrowserCache = true;
+        transcriber = await pipeline('automatic-speech-recognition', model, {
+          device: attempt.device,
+          dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' },
+          progress_callback: onProgress,
+        });
+      } else {
+        const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2');
+        env.allowLocalModels = false;
+        env.useBrowserCache = true;
+        transcriber = await pipeline('automatic-speech-recognition', model, {
+          quantized: true,
+          progress_callback: onProgress,
+        });
       }
-    },
-  });
-  loadedModel = model;
+      loadedModel = model;
+      loadedDevice = attempt.device;
+      return loadedDevice;
+    } catch (err) {
+      lastError = err;
+      transcriber = null;
+    }
+  }
+  throw lastError || new Error('模型載入失敗');
 }
 
 self.onmessage = async (event) => {
@@ -29,7 +49,13 @@ self.onmessage = async (event) => {
   const { model, audio, blockSeconds = 120, startBlock = 0, wordTimestamps = false } = msg;
   try {
     self.postMessage({ type: 'status', text: '載入模型' });
-    await loadModel(model);
+    await loadModel(model, (p) => {
+      if (p.status === 'progress' && p.file && p.file.endsWith('.onnx')) {
+        self.postMessage({ type: 'model-progress', file: p.file, progress: p.progress || 0, loaded: p.loaded || 0, total: p.total || 0 });
+      } else if (p.status === 'ready') {
+        self.postMessage({ type: 'model-ready', device: loadedDevice });
+      }
+    });
     const rate = 16000;
     const totalBlocks = Math.ceil(audio.length / (blockSeconds * rate));
     for (let block = startBlock; block < totalBlocks; block++) {

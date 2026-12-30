@@ -98,14 +98,14 @@ export function parseClock(str) {
 export function cuesToSrt(cues) {
   return cues
     .filter((c) => c.text && c.text.trim())
-    .map((c, i) => `${i + 1}\n${formatSrtTime(c.start)} --> ${formatSrtTime(Math.max(c.end, c.start + 0.1))}\n${cleanCueText(c.text)}`)
+    .map((c, i) => `${i + 1}\n${formatSrtTime(c.start)} --> ${formatSrtTime(Math.max(c.end, c.start + 0.1))}\n${wrapChineseText(c.text)}`)
     .join('\n\n') + '\n';
 }
 
 export function cuesToVtt(cues) {
   return 'WEBVTT\n\n' + cues
     .filter((c) => c.text && c.text.trim())
-    .map((c) => `${formatVttTime(c.start)} --> ${formatVttTime(Math.max(c.end, c.start + 0.1))}\n${cleanCueText(c.text)}`)
+    .map((c) => `${formatVttTime(c.start)} --> ${formatVttTime(Math.max(c.end, c.start + 0.1))}\n${wrapChineseText(c.text)}`)
     .join('\n\n') + '\n';
 }
 
@@ -236,7 +236,7 @@ export function dedupeCues(cues) {
 }
 
 // 太長的字幕依標點或長度拆句，時間依字數比例分配
-export function splitLongCues(cues, maxChars = 28) {
+export function splitLongCues(cues, maxChars = MAX_CHINESE_LINE_CHARS) {
   const out = [];
   for (const cue of cues) {
     const text = cleanCueText(cue.text);
@@ -265,6 +265,215 @@ export function splitLongCues(cues, maxChars = 28) {
   return out;
 }
 
+
+// ---------- 自然斷句：先接碎句，再依語意重切，中文一行最多15字 ----------
+export const MAX_CHINESE_LINE_CHARS = 15;
+const BREAK_BEFORE_WORDS = ['可是', '但是', '所以', '因此', '因為', '後來', '然後', '而且', '如果', '接下來', '最後', '不過', '只是', '其實', '另外', '同時', '於是', '結果', '這時', '當時'];
+const ORPHAN_SEGMENTS = new Set(['的', '了', '之後', '所以', '因此', '可是', '但是', '因為', '後來', '然後', '而且', '如果', '這個', '那個', '就是', '還有', '或是']);
+const BAD_START_CHARS = new Set(['的', '了', '嗎', '呢', '吧', '啊', '喔', '哦', '嗯', '呃', '欸']);
+const BAD_END_WORDS = ['所以', '因此', '可是', '但是', '因為', '而且', '如果', '然後', '後來', '這個', '那個', '一個', '是', '在', '把', '被', '給', '跟', '和', '與', '或', '而', '就', '也', '都', '還', '更', '很', '最', '不', '沒', '未'];
+
+const COMMON_WORDS = '重要 直接 完成 課程 影片 上傳 平台 方法 同學 常常 忘記 練習 討論 問題 內容 單元 生命 律動 文字 今天 大家 我們 你們 他們 這個 那個 已經 可以 應該 需要 開始 結束 介紹 說明 觀察 記錄 學習 學生 老師 學校 政府 公司 價值 財寶 歸屬 西班牙 奧德賽 船艦 船東 認為 宣稱 找到 屬於 政府 課堂 教學 研究 資料 結果 原因 影響 關係 過程 方式 目標 活動 作業 考試 成績 時間 地方 東西 事情 情況 環境 文化 歷史 社會 經濟 科技 教育 科學 藝術 音樂 電影 故事 人物 世界 國家 城市 生活 工作 家庭 朋友 孩子 父母 問題 回答 提問 思考 理解 記憶 注意 選擇 決定 改變 增加 減少 提高 降低 發展 進步 成功 失敗 機會 挑戰 困難 簡單 複雜 清楚 明白 知道 覺得 希望 喜歡 需要 想要 必須 能夠 將會 正在 之後 之前 現在 未來 過去 每年 每天 每週 第一 第二 第三 最後 接下來 首先 然後 所以 因此 可是 但是 因為 而且 如果 雖然 儘管 不過 只是 其實 另外 同時 於是 結果 這時 當時 後來'.split(' ');
+function protectedSpans(text, glossary = []) {
+  const spans = [];
+  const terms = (glossary || []).map((g) => (typeof g === 'string' ? g : g?.term) || '')
+    .map((t) => String(t).split(/[=→]/)[0].trim()).filter((t) => t.length >= 2);
+  for (const term of [...terms, ...COMMON_WORDS]) {
+    let at = text.indexOf(term);
+    while (at >= 0) { spans.push([at, at + term.length]); at = text.indexOf(term, at + term.length); }
+  }
+  const patterns = [
+    /《[^》]{1,30}》/g,
+    /\d+(?:[.,]\d+)?\s*(?:%|％|億|萬|元|分鐘|小時|天|週|個月|年|次|人|個|學分|分|秒|公斤|公尺|公里)?/g,
+    /[A-Za-z][A-Za-z0-9]*(?:[-'][A-Za-z0-9]+)*/g,
+    /[一二三四五六七八九十百千萬億]+(?:年|月|日|天|週|分鐘|小時|次|人|個|學分|分|秒|元|億|萬)/g,
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(text)) !== null) if (m[0]) spans.push([m.index, m.index + m[0].length]);
+  }
+  return spans;
+}
+
+function segmentTextCost(text, start, end, spans) {
+  const raw = text.slice(start, end);
+  const seg = cleanCueText(raw);
+  const len = [...seg].length;
+  if (!len || len > MAX_CHINESE_LINE_CHARS) return Infinity;
+  const isLast = end >= text.length;
+  let cost = 6 + Math.pow(13 - len, 2) * 0.45;
+  if (len < 7) cost += (7 - len) * 16;
+  if (len <= 3) cost += 90;
+  if (ORPHAN_SEGMENTS.has(seg)) cost += 260;
+  if (start > 0 && BAD_START_CHARS.has(seg[0])) cost += 160;
+  if (start > 0 && BREAK_BEFORE_WORDS.some((w) => seg.startsWith(w))) cost -= 16;
+  if (start > 0 && /^(他們|我們|你們|大家|這個|這是|那是|他|她|它)/.test(seg) && len >= 8) cost -= 5;
+  if (start > 0 && /^是/.test(seg)) cost += 55;
+  // 機構或專名當新句主詞時，在它前面斷比較自然，例如奧德賽公司、西班牙政府
+  if (start > 0 && /^[^，。、；：]{2,6}(公司|政府|學校|大學|研究所|博物館|銀行|醫院)/.test(seg)) cost -= 14;
+  if (!isLast && /(價值|財寶|政府|公司|船艦|船東|學校|課程|內容|方法|問題|結果|時間|地方|東西)$/.test(seg)) cost -= 7;
+  if (!isLast && /(已經|正在|將會|可以|應該|能夠|需要|想要|會|能|要)$/.test(seg)) cost += 75;
+  // 「船的／這個」這種修飾語被切開不自然，但「找到的／所以」可以斷
+  if (!isLast && seg.endsWith('的') && /^(這個|那個|一個|這些|那些)/.test(text.slice(end))) cost += 75;
+  if (/[，、；：]$/.test(raw)) cost -= 20;
+  if (/[？！]$/.test(raw)) cost -= 28;
+  if (!isLast && /[，。、；：？！]/.test(text[end] || '')) cost += 70;
+  if (!isLast && BAD_END_WORDS.some((w) => seg.endsWith(w))) cost += 95;
+  if (!isLast && /(的|了)$/.test(seg)) cost -= 3;
+  // 不在專有名詞、數字單位、英文詞、書名中間斷開
+  for (const [a, b] of spans) {
+    if (end > a && end < b) { cost += 180; break; }
+  }
+  if (isLast && len < 5 && text.length > MAX_CHINESE_LINE_CHARS) cost += (5 - len) * 22;
+  return cost;
+}
+
+// 把一整段中文切成每段最多15字的自然片段（不改字、不刪字，只去段首尾標點）
+export function naturalSplitText(text, glossary = []) {
+  const source = cleanCueText(String(text || '').replace(/\n+/g, ''));
+  if (!source) return [];
+  if ([...source].length <= MAX_CHINESE_LINE_CHARS && !ORPHAN_SEGMENTS.has(source)) return [source];
+  const chars = [...source];
+  const spans = protectedSpans(source, glossary);
+  const n = chars.length;
+  const dp = new Array(n + 1).fill(Infinity);
+  const next = new Array(n + 1).fill(-1);
+  dp[n] = 0;
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = i + 1; j <= Math.min(n, i + MAX_CHINESE_LINE_CHARS + 2); j++) {
+      if (dp[j] === Infinity && j < n) continue;
+      const segLen = [...cleanCueText(chars.slice(i, j).join(''))].length;
+      if (segLen > MAX_CHINESE_LINE_CHARS) continue;
+      const cost = segmentTextCost(source, i, j, spans) + (j < n ? dp[j] : 0);
+      if (cost < dp[i]) { dp[i] = cost; next[i] = j; }
+    }
+  }
+  const parts = [];
+  let i = 0;
+  while (i < n && next[i] > i) {
+    const part = cleanCueText(chars.slice(i, next[i]).join(''));
+    if (part) parts.push(part);
+    i = next[i];
+  }
+  if (i < n) {
+    const rest = cleanCueText(chars.slice(i).join(''));
+    if (rest) parts.push(rest);
+  }
+  // 保底：任何一段仍超過15字就硬切，確保硬上限
+  return parts.flatMap((part) => {
+    const c = [...part];
+    if (c.length <= MAX_CHINESE_LINE_CHARS) return [part];
+    const out = [];
+    for (let k = 0; k < c.length; k += MAX_CHINESE_LINE_CHARS) out.push(c.slice(k, k + MAX_CHINESE_LINE_CHARS).join(''));
+    return out;
+  });
+}
+
+// 匯出時中文逐行不超過15字
+export function wrapChineseText(text, glossary = []) {
+  const cleaned = cleanCueText(String(text || '').replace(/\n+/g, ''));
+  if (!/[\u3400-\u9fff]/.test(cleaned)) return cleaned;
+  return naturalSplitText(cleaned, glossary).join('\n');
+}
+
+function cueNeedsResegment(cue) {
+  const text = cleanCueText(cue.text);
+  const len = [...text].length;
+  return len > MAX_CHINESE_LINE_CHARS
+    || ORPHAN_SEGMENTS.has(text)
+    || BAD_START_CHARS.has(text[0])
+    || BAD_END_WORDS.some((w) => text.endsWith(w) && len <= 6);
+}
+
+function allocateDurations(lengths, totalDuration) {
+  const n = lengths.length;
+  if (!n) return [];
+  const total = Math.max(0.1, totalDuration);
+  if (total < n) return lengths.map(() => total / n);
+  const durations = new Array(n).fill(null);
+  let remaining = total;
+  let active = lengths.map((len, i) => ({ len, i }));
+  while (active.length) {
+    const sumLen = active.reduce((a, x) => a + x.len, 0) || 1;
+    const tooShort = active.filter((x) => remaining * x.len / sumLen < 1);
+    if (!tooShort.length) {
+      for (const x of active) durations[x.i] = remaining * x.len / sumLen;
+      break;
+    }
+    for (const x of tooShort) { durations[x.i] = 1; remaining -= 1; }
+    active = active.filter((x) => durations[x.i] == null);
+  }
+  return durations;
+}
+
+// 相鄰碎句先接成完整語意，再自然重切；時間依字數比例分配，總起訖不變
+export function naturalSegmentCues(cues, glossary = [], options = {}) {
+  const sorted = (cues || [])
+    .map((cue) => ({ ...cue, text: cleanCueText(String(cue.text || '').replace(/\n+/g, '')) }))
+    .filter((cue) => cue.text)
+    .sort((a, b) => a.start - b.start);
+  if (!sorted.length) return [];
+  const blocks = [];
+  for (const cue of sorted) {
+    const block = blocks[blocks.length - 1];
+    const prev = block?.[block.length - 1];
+    const gap = prev ? cue.start - prev.end : 0;
+    const sentenceEnd = prev && /[？！]$/.test(prev.text);
+    const fragment = ORPHAN_SEGMENTS.has(cue.text) || [...cue.text].length < 5 || BAD_START_CHARS.has(cue.text[0]);
+    if (!block || ((gap > 2 || sentenceEnd) && !fragment)) blocks.push([cue]);
+    else block.push(cue);
+  }
+  const out = [];
+  for (const block of blocks) {
+    const needs = options.force || block.some(cueNeedsResegment)
+      || block.some((cue) => [...cue.text].length < 5 && block.length > 1);
+    if (!needs) { out.push(...block); continue; }
+    let joined = '';
+    for (const cue of block) {
+      if (joined && /[A-Za-z]$/.test(joined) && /^[A-Za-z]/.test(cue.text)) joined += ' ';
+      joined += cue.text;
+    }
+    const cjkCount = (joined.match(/[\u3400-\u9fff]/g) || []).length;
+    if (cjkCount < joined.length * 0.3) { out.push(...block); continue; }
+    const parts = naturalSplitText(joined, glossary);
+    if (!parts.length) continue;
+    const blockStart = block[0].start;
+    const blockEnd = Math.max(block[block.length - 1].end, blockStart + parts.length * 0.5);
+    const durations = allocateDurations(parts.map((part) => [...part].length), blockEnd - blockStart);
+    const unusedOld = [...block];
+    let cursor = blockStart;
+    parts.forEach((part, i) => {
+      const end = i === parts.length - 1 ? blockEnd : cursor + durations[i];
+      const oldIndex = unusedOld.findIndex((cue) => cue.text === part);
+      const old = oldIndex >= 0 ? unusedOld.splice(oldIndex, 1)[0] : null;
+      const cue = {
+        id: block[i]?.id || uid(),
+        start: cursor,
+        end: Math.max(end, cursor + 0.1),
+        text: part,
+      };
+      if (old?.translations && Object.keys(old.translations).length) {
+        cue.translations = { ...old.translations };
+        cue.translationStatus = { ...(old.translationStatus || {}) };
+        cue.translationChecks = { ...(old.translationChecks || {}) };
+        cue.backTranslations = { ...(old.backTranslations || {}) };
+      } else if (block.some((c) => c.translations && Object.values(c.translations).some(Boolean))) {
+        // 中文已重切，舊譯文對不上新句，標待重翻，不冒充已翻譯
+        cue.translations = {};
+        cue.translationStatus = {};
+        for (const lang of ['en', 'th']) {
+          if (block.some((c) => c.translations?.[lang])) cue.translationStatus[lang] = 'stale';
+        }
+        cue.translationChecks = {};
+        cue.backTranslations = {};
+      }
+      out.push(cue);
+      cursor = cue.end;
+    });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
 export function normalizeCues(rawChunks) {
   let cues = rawChunks
     .map((c) => ({
@@ -277,7 +486,7 @@ export function normalizeCues(rawChunks) {
     .sort((a, b) => a.start - b.start);
   for (const c of cues) if (c.end <= c.start) c.end = c.start + 2;
   cues = dedupeCues(cues);
-  cues = splitLongCues(cues);
+  cues = splitLongCues(cues, 28);
   // 修正重疊：下一句開始早於上一句結束時，縮短上一句
   for (let i = 0; i < cues.length - 1; i++) {
     if (cues[i].end > cues[i + 1].start) cues[i].end = Math.max(cues[i].start + 0.4, cues[i + 1].start);
@@ -497,7 +706,7 @@ export function detectIssues(cues, glossary = []) {
 
     // 字幕品質
     if (!text.trim()) push('quality', cue, { reason: '空白' });
-    if (text.length > 28) push('quality', cue, { reason: `${text.length}字，太長` });
+    if (text.length > MAX_CHINESE_LINE_CHARS) push('quality', cue, { reason: `${text.length}字，超過15字` });
     if (dur > 0 && dur < 0.8) push('quality', cue, { reason: `${dur.toFixed(1)}秒，太短` });
     if (dur > 8) push('quality', cue, { reason: `${dur.toFixed(1)}秒，太久` });
     if (dur > 0 && text.length / dur > 12) push('quality', cue, { reason: `每秒${(text.length / dur).toFixed(0)}字，太快` });
@@ -600,7 +809,7 @@ export function chaptersToTxt(chapters) {
 }
 
 // 逐字時間戳模式：把逐字結果依停頓與長度組成字幕句，時間比段落模式準但辨識慢很多
-export function wordsToCues(words, maxChars = 24, pauseSec = 0.7) {
+export function wordsToCues(words, maxChars = MAX_CHINESE_LINE_CHARS, pauseSec = 0.7) {
   const cues = [];
   let current = null;
   for (const w of words) {
@@ -1023,7 +1232,7 @@ export function autoProcessCues(rawCues, glossary = [], rules = DEFAULT_USER_RUL
   const normalized = normalizeCues(rawCues || []);
   const originalCues = JSON.parse(JSON.stringify(normalized));
   const plan = userRulesPreview(normalized, rules, glossary);
-  const cues = applyUserRules(normalized, plan);
+  const cues = naturalSegmentCues(applyUserRules(normalized, plan), glossary);
   const issues = detectIssues(cues, glossary);
   return {
     cues,
@@ -1428,7 +1637,8 @@ export function cuesToBilingualSrt(cues, lang) {
     .filter((cue) => cue.text && cue.text.trim())
     .map((cue, i) => {
       const translated = cleanTranslationText(cue.translations?.[target], target);
-      const body = translated ? `${cleanCueText(cue.text)}\n${translated}` : cleanCueText(cue.text);
+      const chinese = wrapChineseText(cue.text);
+      const body = translated ? `${chinese}\n${translated}` : chinese;
       return `${i + 1}\n${formatSrtTime(cue.start)} --> ${formatSrtTime(Math.max(cue.end, cue.start + 0.1))}\n${body}`;
     })
     .join('\n\n') + '\n';

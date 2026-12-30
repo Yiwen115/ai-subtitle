@@ -8,7 +8,7 @@ import {
   autoProcessCues, srtDownload, formatAutoProgress, runAutoQueue,
   parseGlossaryEntries, normalizeTranslationTargets, TRANSLATION_LANGUAGES,
   translateCues, translationCheckIssues, bilingualSrtDownload,
-  validateTranslation, cleanTranslationText,
+  validateTranslation, cleanTranslationText, naturalSegmentCues,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -403,6 +403,7 @@ function updateBusyButtons() {
   els.btnAuto.disabled = busy || !(state.files.length || state.cues.length);
   els.btnTranslate.disabled = busy || !state.cues.length || !translationTargets().length;
   $('btn-retranslate-all').disabled = busy || !state.cues.length || !translationTargets().length;
+  $('btn-natural').disabled = busy || !state.cues.length;
   els.btnTranscribe.disabled = busy || !state.currentFile;
   els.btnCancel.disabled = !busy;
   els.btnContinue.disabled = busy || !(state.autoPaused || state.translationPaused || (state.nextBlock > 0 && state.nextBlock < state.totalBlocks));
@@ -565,10 +566,11 @@ function onWorkerMessage(event) {
   }
 }
 function finishCues(complete, status) {
-  state.cues = normalizeCues(state.cues);
+  const normalized = normalizeCues(state.cues);
+  state.cues = naturalSegmentCues(normalized, glossary());
   if (complete || state.cues.length) {
     if (!state.originalCues.length || complete) {
-      state.originalCues = JSON.parse(JSON.stringify(state.cues));
+      state.originalCues = JSON.parse(JSON.stringify(normalized));
     }
     els.btnRestore.disabled = false;
   }
@@ -664,6 +666,11 @@ async function translateCurrent(options = {}) {
   state.translating = true;
   state.translationPaused = false;
   if (!options.inAuto) state.cancelRequested = false;
+  if (!options.onlyCueId) {
+    state.cues = naturalSegmentCues(state.cues, glossary());
+    syncCurrentResult();
+    renderCues();
+  }
   updateBusyButtons();
   try {
     const result = await translateCues(
@@ -706,6 +713,19 @@ async function translateCurrent(options = {}) {
 
 els.btnTranslate.addEventListener('click', () => translateCurrent());
 $('btn-retranslate-all').addEventListener('click', () => translateCurrent({ force: true }));
+$('btn-natural').addEventListener('click', () => {
+  if (!state.cues.length) return;
+  pushUndo('自然斷句');
+  state.cues = naturalSegmentCues(state.cues, glossary(), { force: true });
+  state.issues = [
+    ...detectIssues(state.cues, glossary()),
+    ...translationCheckIssues(state.cues, translationTargets(), glossaryEntries()),
+  ];
+  setProgress(`自然斷句${state.cues.length}句`, 1);
+  syncCurrentResult();
+  renderAll();
+  autosave();
+});
 
 
 function resultNeedsTranslation(result) {
@@ -896,8 +916,9 @@ els.importInput.addEventListener('change', async () => {
   if (!file) return;
   const text = await file.text();
   pushUndo('匯入');
-  state.cues = file.name.toLowerCase().endsWith('.srt') ? parseSrt(text) : parseTxtTranscript(text);
-  state.originalCues = JSON.parse(JSON.stringify(state.cues));
+  const parsed = file.name.toLowerCase().endsWith('.srt') ? parseSrt(text) : parseTxtTranscript(text);
+  state.originalCues = JSON.parse(JSON.stringify(parsed));
+  state.cues = naturalSegmentCues(parsed, glossary());
   state.preTrimCues = [];
   state.issues = [];
   state.chapters = [];

@@ -5,13 +5,14 @@ import {
   fillerPreview, cleanFillersFromText, detectIssues, ISSUE_CATEGORY_LABELS,
   trimPreview, applyTrim,
   issuesToTxt, chapterCandidates, chaptersToTxt, wordsToCues,
+  autoProcessCues, srtDownload, formatAutoProgress, runAutoQueue,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
 const els = {
   fileInput: $('file-input'), fileQueue: $('file-queue'), fileInfo: $('file-info'),
   model: $('model-select'), glossary: $('glossary-input'), importInput: $('import-input'),
-  btnTranscribe: $('btn-transcribe'), btnCancel: $('btn-cancel'), btnContinue: $('btn-continue'),
+  btnAuto: $('btn-auto'), btnTranscribe: $('btn-transcribe'), btnCancel: $('btn-cancel'), btnContinue: $('btn-continue'),
   progressText: $('progress-text'), progressBar: $('progress-bar'),
   video: $('video'), overlay: $('subtitle-overlay'), currentLabel: $('current-cue-label'),
   cueList: $('cue-list'), search: $('search-input'), replace: $('replace-input'),
@@ -19,15 +20,17 @@ const els = {
   fillerPreview: $('filler-preview'), btnFillerApply: $('btn-filler-apply'),
   issueList: $('issue-list'), issuesSummary: $('issues-summary'), btnExportIssues: $('btn-export-issues'),
   chapterList: $('chapter-list'), btnExportChapters: $('btn-export-chapters'),
-  exportNote: $('export-note'),
+  exportNote: $('export-note'), exportList: $('export-list'),
 };
 
 const state = {
-  files: [], currentFile: null, objectUrl: null, duration: 0,
+  files: [], results: [], currentFile: null, currentIndex: -1, objectUrl: null, duration: 0,
   cues: [], originalCues: [], preTrimCues: [], issues: [], chapters: [],
   undoStack: [], worker: null, audioData: null, nextBlock: 0, totalBlocks: 0,
   transcribing: false, loopCueId: null, fillerPlan: null, replacePlan: null,
   startedAt: 0, completedBlocks: 0,
+  autoRunning: false, autoPaused: false, autoPauseRequested: false, autoNextIndex: 0,
+  jobResolve: null, jobAuto: false, cancelRequested: false, decoding: false,
 };
 
 // ---------- 步驟導覽與區塊展開 ----------
@@ -78,7 +81,29 @@ function storageKey() {
   if (!state.currentFile) return null;
   return `ai-subtitle:${state.currentFile.name}:${state.currentFile.size}`;
 }
+function blankResult(file) {
+  return {
+    file, status: '待處理', cues: [], originalCues: [], preTrimCues: [],
+    issues: [], chapters: [], nextBlock: 0, totalBlocks: 0, error: '',
+  };
+}
+function currentResult() {
+  return state.currentIndex >= 0 ? state.results[state.currentIndex] : null;
+}
+function syncCurrentResult(status) {
+  const result = currentResult();
+  if (!result) return;
+  result.cues = state.cues;
+  result.originalCues = state.originalCues;
+  result.preTrimCues = state.preTrimCues;
+  result.issues = state.issues;
+  result.chapters = state.chapters;
+  result.nextBlock = state.nextBlock;
+  result.totalBlocks = state.totalBlocks;
+  if (status) result.status = status;
+}
 function autosave() {
+  syncCurrentResult();
   const key = storageKey();
   if (key) {
     try {
@@ -138,36 +163,87 @@ els.btnRestore.addEventListener('click', () => {
 
 // ---------- 檔案選擇 ----------
 els.fileInput.addEventListener('change', () => {
+  if (state.autoRunning || state.transcribing) return;
   state.files = [...els.fileInput.files];
+  state.results = state.files.map(blankResult);
+  state.autoPaused = false;
+  state.autoNextIndex = 0;
   renderFileQueue();
-  if (state.files.length) selectFile(state.files[0]);
+  renderExportList();
+  if (state.files.length) selectFile(state.files[0], 0);
 });
 function renderFileQueue() {
   els.fileQueue.innerHTML = '';
   state.files.forEach((file, i) => {
+    const result = state.results[i] || blankResult(file);
+    const row = document.createElement('div');
+    row.className = 'file-row';
     const btn = document.createElement('button');
+    btn.className = 'file-main' + (state.currentIndex === i ? ' current' : '');
     btn.textContent = `${i + 1}、${file.name}（${(file.size / 1024 / 1024).toFixed(1)}MB）`;
-    if (state.currentFile === file) btn.className = 'current';
-    btn.addEventListener('click', () => selectFile(file));
-    els.fileQueue.appendChild(btn);
+    btn.disabled = state.autoRunning || state.transcribing;
+    btn.addEventListener('click', () => selectFile(file, i));
+    row.appendChild(btn);
+    if (result.status !== '待處理') {
+      const status = document.createElement('span');
+      status.className = 'file-status';
+      status.textContent = result.status;
+      row.appendChild(status);
+    }
+    if (result.status === '完成' && result.cues.length) {
+      const dl = document.createElement('button');
+      dl.className = 'small';
+      dl.textContent = 'SRT';
+      dl.addEventListener('click', () => downloadResultSrt(result));
+      row.appendChild(dl);
+    }
+    els.fileQueue.appendChild(row);
   });
 }
-function selectFile(file) {
+function selectFile(file, index = state.files.indexOf(file)) {
+  const sameFile = state.currentFile === file && state.currentIndex === index;
   state.currentFile = file;
-  state.audioData = null;
-  state.nextBlock = 0;
-  state.completedBlocks = 0;
-  if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
-  state.objectUrl = URL.createObjectURL(file);
-  els.video.src = state.objectUrl;
-  els.btnTranscribe.disabled = false;
-  els.btnContinue.disabled = true;
-  renderFileQueue();
-  const restored = restoreSaved();
+  state.currentIndex = index;
+  const result = currentResult();
+  if (!sameFile) {
+    state.audioData = null;
+    state.cues = [];
+    state.originalCues = [];
+    state.preTrimCues = [];
+    state.issues = [];
+    state.chapters = [];
+    state.undoStack = [];
+    els.btnUndo.disabled = true;
+  }
+  state.nextBlock = result ? result.nextBlock || 0 : 0;
+  state.totalBlocks = result ? result.totalBlocks || 0 : 0;
+  state.completedBlocks = state.nextBlock;
+  if (!sameFile) {
+    if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
+    state.objectUrl = URL.createObjectURL(file);
+    els.video.src = state.objectUrl;
+  }
+  const busy = state.autoRunning || state.transcribing;
+  els.btnAuto.disabled = busy || !state.files.length;
+  els.btnTranscribe.disabled = busy;
+  els.btnContinue.disabled = busy || !(state.autoPaused || (state.nextBlock > 0 && state.nextBlock < state.totalBlocks));
+  let restored = false;
+  if (result && result.cues.length) {
+    state.cues = result.cues;
+    state.originalCues = result.originalCues || [];
+    state.preTrimCues = result.preTrimCues || [];
+    state.issues = result.issues || [];
+    state.chapters = result.chapters || [];
+    restored = true;
+  } else if (!sameFile) {
+    restored = restoreSaved();
+    if (restored) syncCurrentResult(state.cues.length ? '完成' : undefined);
+  }
   els.fileInfo.textContent = restored ? `${file.name}，${state.cues.length}句` : file.name;
+  renderFileQueue();
   renderAll();
-  if (restored && state.cues.length) openWorkSteps();
-  else setCurrentStep(1);
+  if (restored && state.cues.length && !state.autoRunning) openWorkSteps();
+  else if (!state.autoRunning) setCurrentStep(1);
 }
 els.video.addEventListener('loadedmetadata', () => {
   state.duration = els.video.duration || 0;
@@ -192,126 +268,282 @@ async function decodeAudio(file) {
   return { data: rendered.getChannelData(0).slice(), duration: decoded.duration };
 }
 
-// ---------- 辨識 ----------
+// ---------- 辨識與自動完成 ----------
 function setProgress(text, ratio) {
   els.progressText.textContent = text;
   if (ratio != null) els.progressBar.style.width = `${Math.min(100, Math.max(0, ratio * 100))}%`;
 }
-function startWorker() {
-  if (state.worker) state.worker.terminate();
-  state.worker = new Worker('asr-worker.js', { type: 'module' });
-  state.worker.onmessage = onWorkerMessage;
-  state.worker.onerror = (e) => {
-    state.transcribing = false;
-    els.btnCancel.disabled = true;
-    els.btnTranscribe.disabled = false;
-    els.btnContinue.disabled = state.nextBlock > 0;
-    setProgress(`失敗：${e.message || '模型載入失敗'}`, null);
-  };
+function progressPhase(phase, ratio = null, block = null, totalBlocks = null) {
+  const text = state.autoRunning
+    ? formatAutoProgress({
+      index: Math.max(0, state.currentIndex), total: state.files.length || 1,
+      phase, percent: ratio == null ? null : ratio * 100, block, totalBlocks,
+    })
+    : formatAutoProgress({
+      index: 0, total: 1, phase,
+      percent: ratio == null ? null : ratio * 100, block, totalBlocks,
+    });
+  setProgress(text, ratio);
 }
-async function startTranscription(fromBlock = 0) {
-  if (!state.currentFile) return;
-  els.btnTranscribe.disabled = true;
-  els.btnCancel.disabled = false;
-  els.btnContinue.disabled = true;
+function updateBusyButtons() {
+  const busy = state.autoRunning || state.transcribing;
+  els.btnAuto.disabled = busy || !state.files.length;
+  els.btnTranscribe.disabled = busy || !state.currentFile;
+  els.btnCancel.disabled = !busy;
+  els.btnContinue.disabled = busy || !(state.autoPaused || (state.nextBlock > 0 && state.nextBlock < state.totalBlocks));
+  els.fileInput.disabled = busy;
+  els.model.disabled = busy;
+}
+function resolveJob(outcome) {
+  const resolve = state.jobResolve;
+  state.jobResolve = null;
+  state.transcribing = false;
+  updateBusyButtons();
+  if (resolve) resolve(outcome);
+}
+function startWorker() {
+  if (!state.worker) {
+    state.worker = new Worker('asr-worker.js', { type: 'module' });
+    state.worker.onmessage = onWorkerMessage;
+    state.worker.onerror = (e) => {
+      if (state.worker) state.worker.terminate();
+      state.worker = null;
+      const message = e.message || '模型載入失敗';
+      progressPhase('失敗', null);
+      finishCues(false, '失敗');
+      resolveJob({ status: 'failed', error: message });
+    };
+  }
+  return state.worker;
+}
+async function startTranscription(fromBlock = 0, options = {}) {
+  if (!state.currentFile) return { status: 'failed', error: '無影片' };
+  state.jobAuto = Boolean(options.auto);
+  state.cancelRequested = false;
   state.transcribing = true;
   state.startedAt = Date.now();
+  updateBusyButtons();
+  const outcomePromise = new Promise((resolve) => { state.jobResolve = resolve; });
   try {
     if (!state.audioData) {
-      setProgress('讀取中', 0.02);
-      const { data, duration } = await decodeAudio(state.currentFile);
-      state.audioData = data;
-      state.duration = duration;
+      progressPhase('讀取中', 0.02);
+      state.decoding = true;
+      try {
+        const { data, duration } = await decodeAudio(state.currentFile);
+        state.audioData = data;
+        state.duration = duration;
+      } finally {
+        state.decoding = false;
+      }
     }
   } catch (err) {
-    state.transcribing = false;
-    els.btnTranscribe.disabled = false;
-    els.btnCancel.disabled = true;
-    setProgress(`讀取失敗：${err.message}`, null);
-    return;
+    if (state.cancelRequested) {
+      progressPhase('已中斷', null);
+      finishCues(false, '已中斷');
+      resolveJob({ status: 'paused' });
+      return outcomePromise;
+    }
+    progressPhase('失敗', null);
+    finishCues(false, '失敗');
+    resolveJob({ status: 'failed', error: err.message });
+    return outcomePromise;
+  }
+  if (state.cancelRequested) {
+    progressPhase('已中斷', null);
+    finishCues(false, '已中斷');
+    resolveJob({ status: 'paused' });
+    return outcomePromise;
   }
   if (fromBlock === 0) {
     state.cues = [];
+    state.originalCues = [];
+    state.preTrimCues = [];
     state.issues = [];
     state.chapters = [];
     state.completedBlocks = 0;
+    syncCurrentResult(state.jobAuto ? '辨識中' : undefined);
     renderAll();
+    renderFileQueue();
   }
   state.nextBlock = fromBlock;
-  startWorker();
+  const worker = startWorker();
   const audioCopy = state.audioData.slice();
   const [modelId, mode] = els.model.value.split('|');
-  state.worker.postMessage({
+  worker.postMessage({
     type: 'transcribe', model: modelId, wordTimestamps: mode === 'word',
     audio: audioCopy, blockSeconds: 120, startBlock: fromBlock,
   }, [audioCopy.buffer]);
+  return outcomePromise;
 }
-els.btnTranscribe.addEventListener('click', () => startTranscription(0));
-els.btnContinue.addEventListener('click', () => startTranscription(state.nextBlock));
+els.btnTranscribe.addEventListener('click', () => { startTranscription(0); });
+els.btnContinue.addEventListener('click', () => {
+  if (state.autoPaused) runAuto(state.autoNextIndex);
+  else startTranscription(state.nextBlock);
+});
 els.btnCancel.addEventListener('click', () => {
+  state.cancelRequested = true;
+  if (state.autoRunning) state.autoPauseRequested = true;
+  if (state.decoding) {
+    progressPhase('已中斷', null);
+    return;
+  }
   if (state.worker) state.worker.terminate();
   state.worker = null;
-  state.transcribing = false;
-  els.btnCancel.disabled = true;
-  els.btnTranscribe.disabled = false;
-  els.btnContinue.disabled = !(state.nextBlock > 0 && state.nextBlock < state.totalBlocks);
-  setProgress(`已中斷，${state.cues.length}句`, null);
-  finishCues(false);
+  if (state.jobResolve) {
+    progressPhase('已中斷', null);
+    finishCues(false, '已中斷');
+    resolveJob({ status: 'paused' });
+  }
 });
 
 function onWorkerMessage(event) {
   const msg = event.data;
-  if (msg.type === 'status') setProgress(msg.text, 0.05);
+  if (msg.type === 'status') progressPhase('載入中', 0.05);
   else if (msg.type === 'model-progress') {
-    setProgress(`下載模型 ${(msg.loaded / 1024 / 1024).toFixed(0)}MB`, 0.05 + 0.1 * (msg.progress / 100 || 0));
+    progressPhase('下載模型', Math.min(0.14, 0.05 + 0.09 * ((msg.progress || 0) / 100)));
   } else if (msg.type === 'model-ready') {
-    setProgress('辨識中', 0.15);
+    progressPhase('辨識中', 0.15);
   } else if (msg.type === 'block-start') {
     state.totalBlocks = msg.totalBlocks;
     state.nextBlock = msg.block;
-    const elapsed = (Date.now() - state.startedAt) / 1000;
-    const doneRatio = msg.block / msg.totalBlocks;
-    const eta = doneRatio > 0 ? Math.round(elapsed / doneRatio - elapsed) : null;
-    setProgress(`${msg.block + 1}/${msg.totalBlocks}段${eta ? `，約${Math.max(1, Math.round(eta / 60))}分鐘` : ''}`, 0.15 + 0.85 * doneRatio);
+    syncCurrentResult();
+    progressPhase('辨識中', msg.block / msg.totalBlocks, msg.block + 1, msg.totalBlocks);
   } else if (msg.type === 'block-done') {
     state.completedBlocks = msg.block + 1;
     state.nextBlock = msg.block + 1;
     let rawChunks = msg.chunks.map((c) => ({ ...c, text: toTraditional(c.text) }));
     const avgLen = rawChunks.length ? rawChunks.reduce((a, c) => a + c.text.length, 0) / rawChunks.length : 0;
     if (avgLen > 0 && avgLen <= 3) rawChunks = wordsToCues(rawChunks);
-    const newCues = rawChunks;
-    state.cues = normalizeCues([...state.cues, ...newCues]);
-    if (state.cues.length) { openStep('step-proof'); setCurrentStep(2); }
+    state.cues = normalizeCues([...state.cues, ...rawChunks]);
+    syncCurrentResult();
+    if (state.cues.length && !state.autoRunning) { openStep('step-proof'); setCurrentStep(2); }
     renderCues();
     autosave();
-    setProgress(`${msg.block + 1}/${msg.totalBlocks}段，${state.cues.length}句`, 0.15 + 0.85 * ((msg.block + 1) / msg.totalBlocks));
+    progressPhase('辨識中', (msg.block + 1) / msg.totalBlocks, msg.block + 1, msg.totalBlocks);
   } else if (msg.type === 'done') {
-    state.transcribing = false;
-    els.btnCancel.disabled = true;
-    els.btnTranscribe.disabled = false;
-    els.btnContinue.disabled = true;
-    finishCues(true);
-    const mins = ((Date.now() - state.startedAt) / 60000).toFixed(1);
-    setProgress(`完成，${state.cues.length}句，${mins}分鐘`, 1);
+    if (state.jobAuto) {
+      state.cues = normalizeCues(state.cues);
+      syncCurrentResult();
+      renderCues();
+      autosave();
+    } else {
+      finishCues(true, state.cues.length ? '完成' : '失敗');
+      progressPhase(state.cues.length ? '完成' : '失敗', 1);
+    }
+    resolveJob({ status: 'complete' });
   } else if (msg.type === 'error') {
-    state.transcribing = false;
-    els.btnCancel.disabled = true;
-    els.btnTranscribe.disabled = false;
-    els.btnContinue.disabled = state.nextBlock > 0;
-    setProgress(`失敗：${msg.message}`, null);
-    finishCues(false);
+    if (state.worker) state.worker.terminate();
+    state.worker = null;
+    progressPhase('失敗', null);
+    finishCues(false, '失敗');
+    resolveJob({ status: 'failed', error: msg.message });
   }
 }
-function finishCues(complete) {
+function finishCues(complete, status) {
   state.cues = normalizeCues(state.cues);
   if (complete || state.cues.length) {
-    state.originalCues = JSON.parse(JSON.stringify(state.cues));
+    if (!state.originalCues.length || complete) {
+      state.originalCues = JSON.parse(JSON.stringify(state.cues));
+    }
     els.btnRestore.disabled = false;
   }
+  syncCurrentResult(status);
   renderAll();
+  renderFileQueue();
   autosave();
-  if (state.cues.length) openWorkSteps();
+  if (state.cues.length && !state.autoRunning) openWorkSteps();
 }
+
+async function runAuto(startIndex = 0) {
+  if (state.autoRunning || state.transcribing || !state.files.length) return;
+  if (startIndex === 0 && state.results.length && state.results.every((r) => r.status === '完成')) {
+    setProgress(`完成${state.files.length}/${state.files.length}支`, 1);
+    openStep('step-review');
+    openStep('step-export');
+    setCurrentStep(4);
+    return;
+  }
+  state.autoRunning = true;
+  state.autoPaused = false;
+  state.autoPauseRequested = false;
+  updateBusyButtons();
+  renderFileQueue();
+
+  const queue = await runAutoQueue(state.files, async (file, index) => {
+    const result = state.results[index];
+    if (result.status === '完成' && result.cues.length) return { status: 'complete', skipped: true };
+    selectFile(file, index);
+    result.status = '辨識中';
+    result.error = '';
+    renderFileQueue();
+    progressPhase('辨識中', 0);
+    const outcome = await startTranscription(result.nextBlock || 0, { auto: true });
+    if (outcome.status === 'paused') {
+      syncCurrentResult('已中斷');
+      renderFileQueue();
+      return { status: 'paused' };
+    }
+    if (outcome.status === 'failed' || !state.cues.length) {
+      result.error = outcome.error || '無字幕';
+      syncCurrentResult('失敗');
+      renderFileQueue();
+      renderExportList();
+      return { status: 'failed', error: result.error };
+    }
+    result.status = '整理中';
+    renderFileQueue();
+    progressPhase('整理中', 1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (state.autoPauseRequested) {
+      syncCurrentResult('已中斷');
+      renderFileQueue();
+      return { status: 'paused' };
+    }
+    const processed = autoProcessCues(state.cues, glossary());
+    state.cues = processed.cues;
+    state.originalCues = processed.originalCues;
+    state.preTrimCues = processed.preTrimCues;
+    state.issues = processed.issues;
+    state.chapters = [];
+    els.btnRestore.disabled = false;
+    syncCurrentResult('完成');
+    renderAll();
+    renderFileQueue();
+    autosave();
+    progressPhase('完成', 1);
+    return { status: 'complete', cueCount: state.cues.length, issueCount: state.issues.length };
+  }, {
+    startIndex,
+    shouldPause: () => state.autoPauseRequested,
+    onUpdate: () => { renderFileQueue(); renderExportList(); },
+  });
+
+  state.autoRunning = false;
+  state.autoPaused = queue.paused;
+  state.autoNextIndex = queue.nextIndex;
+  state.autoPauseRequested = false;
+  updateBusyButtons();
+  renderFileQueue();
+  renderExportList();
+
+  if (queue.paused) {
+    progressPhase('已中斷', null);
+    els.btnContinue.disabled = false;
+    return;
+  }
+  const doneCount = state.results.filter((r) => r.status === '完成').length;
+  const failedCount = state.results.filter((r) => r.status === '失敗').length;
+  setProgress(failedCount ? `完成${doneCount}/${state.files.length}支，失敗${failedCount}` : `完成${doneCount}/${state.files.length}支`, 1);
+  const current = currentResult();
+  if ((!current || current.status !== '完成') && doneCount) {
+    const firstDone = state.results.findIndex((r) => r.status === '完成');
+    selectFile(state.files[firstDone], firstDone);
+  }
+  openStep('step-review');
+  openStep('step-export');
+  setCurrentStep(4);
+}
+els.btnAuto.addEventListener('click', () => runAuto(0));
 
 // ---------- 匯入字幕 ----------
 els.importInput.addEventListener('change', async () => {
@@ -323,7 +555,8 @@ els.importInput.addEventListener('change', async () => {
   state.originalCues = JSON.parse(JSON.stringify(state.cues));
   els.btnRestore.disabled = false;
   setProgress(`已匯入${state.cues.length}句`, 1);
-  renderAll(); autosave();
+  syncCurrentResult(state.cues.length ? '完成' : undefined);
+  renderAll(); renderFileQueue(); autosave();
   if (state.cues.length) openWorkSteps();
 });
 
@@ -639,9 +872,26 @@ els.btnExportChapters.addEventListener('click', () => {
 });
 
 // ---------- 匯出 ----------
-function baseName() {
-  const name = state.currentFile ? state.currentFile.name : '字幕';
+function baseName(file = state.currentFile) {
+  const name = file ? file.name : '字幕';
   return name.replace(/\.[^.]+$/, '');
+}
+function downloadResultSrt(result) {
+  if (!result || !result.cues.length) return;
+  const file = srtDownload(result.cues, result.file.name);
+  download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
+  els.exportNote.textContent = `已下載，${result.cues.length}句`;
+}
+function renderExportList() {
+  if (!els.exportList) return;
+  els.exportList.innerHTML = '';
+  state.results.forEach((result) => {
+    if (result.status !== '完成' || !result.cues.length) return;
+    const btn = document.createElement('button');
+    btn.textContent = `${baseName(result.file)} SRT`;
+    btn.addEventListener('click', () => downloadResultSrt(result));
+    els.exportList.appendChild(btn);
+  });
 }
 function download(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -654,8 +904,8 @@ function download(blob, filename) {
 $('btn-export-srt').addEventListener('click', () => {
   setCurrentStep(4);
   // UTF-8 with BOM：開頭加 \ufeff，Windows與摩課師後台讀中文不亂碼
-  const blob = new Blob(['\ufeff' + cuesToSrt(state.cues)], { type: 'text/plain;charset=utf-8' });
-  download(blob, `${baseName()}-字幕.srt`);
+  const file = srtDownload(state.cues, state.currentFile?.name || '字幕');
+  download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
   els.exportNote.textContent = `已下載，${state.cues.length}句`;
 });
 $('btn-export-original-srt').addEventListener('click', () => {
@@ -676,6 +926,7 @@ function renderAll() {
   renderCues();
   renderIssues();
   renderChapters();
+  renderExportList();
   els.btnRestore.disabled = state.originalCues.length === 0;
 }
 renderAll();

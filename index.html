@@ -36,8 +36,9 @@
           <option value="Xenova/whisper-base">快速版</option>
           <option value="Xenova/whisper-small|word">精準時間版</option>
         </select>
-        <button id="btn-transcribe" class="primary big" disabled>開始辨識</button>
+        <button id="btn-auto" class="primary big" disabled>自動完成</button>
         <div class="button-row small-row">
+          <button id="btn-transcribe" class="quiet" disabled>開始辨識</button>
           <button id="btn-cancel" class="quiet" disabled>中斷</button>
           <button id="btn-continue" class="quiet" disabled>繼續</button>
         </div>
@@ -135,6 +136,7 @@
     <div class="button-row">
       <button id="btn-export-srt" class="primary big" disabled>下載SRT</button>
     </div>
+    <div id="export-list" class="button-row"></div>
     <p id="export-note" class="note"></p>
     <details class="fold">
       <summary>進階</summary>

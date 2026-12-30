@@ -84,9 +84,11 @@ button.small { min-height: 38px; padding: 5px 12px; font-size: 14px; }
 .progress-track { height: 3px; background: #eee; }
 #progress-bar { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 .file-queue { margin-top: 10px; }
-.file-queue button { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--line); padding: 10px 2px; min-height: 44px; word-break: break-all; }
-.file-queue button.current { font-weight: 800; color: var(--accent); }
-.file-queue button:hover { background: #f7f7f7; color: var(--ink); }
+.file-row { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
+.file-queue .file-main { flex: 1; min-width: 0; text-align: left; border: none; padding: 10px 2px; min-height: 44px; word-break: break-all; }
+.file-queue .file-main.current { font-weight: 800; color: var(--accent); }
+.file-queue .file-main:hover:not(:disabled) { background: #f7f7f7; color: var(--ink); }
+.file-status { color: var(--muted); font-size: 14px; font-weight: 700; white-space: nowrap; }
 
 /* 第二步校對：左預覽右編輯 */
 .proof-grid { display: grid; grid-template-columns: minmax(320px, 5fr) 7fr; gap: 36px; align-items: start; margin-top: 18px; }

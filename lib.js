@@ -828,3 +828,70 @@ export function applyTrim(cues, preview) {
     })
     .filter((cue) => cue.text && cue.text.trim());
 }
+
+// ---------- 一鍵自動完成 ----------
+export function autoProcessCues(rawCues, glossary = []) {
+  const normalized = normalizeCues(rawCues || []);
+  const originalCues = JSON.parse(JSON.stringify(normalized));
+  const plan = trimPreview(normalized, 'conservative', glossary);
+  const cues = applyTrim(normalized, plan);
+  const issues = detectIssues(cues, glossary);
+  return {
+    cues,
+    originalCues,
+    preTrimCues: originalCues,
+    issues,
+    removedCount: plan.wordCount,
+  };
+}
+
+export function srtDownload(cues, fileName = '字幕') {
+  const base = String(fileName || '字幕').replace(/\.[^.]+$/, '') || '字幕';
+  return {
+    filename: `${base}-字幕.srt`,
+    text: '\ufeff' + cuesToSrt(cues || []),
+  };
+}
+
+export function formatAutoProgress({ index = 0, total = 1, phase = '辨識中', percent = null, block = null, totalBlocks = null } = {}) {
+  const parts = [];
+  if (total > 1) parts.push(`${index + 1}/${total}支`);
+  parts.push(phase);
+  if (block != null && totalBlocks) parts.push(`${block}/${totalBlocks}段`);
+  if (percent != null) parts.push(`${Math.min(100, Math.max(0, Math.round(percent)))}%`);
+  return parts.join(' ');
+}
+
+// 逐支排隊：單支失敗記錄後繼續下一支，暫停時回傳可繼續的位置
+export async function runAutoQueue(items, processItem, options = {}) {
+  const { startIndex = 0, shouldPause = () => false, onUpdate = () => {} } = options;
+  const results = new Array(items.length).fill(null);
+  let completed = 0;
+  let failed = 0;
+  for (let index = startIndex; index < items.length; index++) {
+    if (shouldPause()) return { results, nextIndex: index, paused: true, completed, failed };
+    onUpdate(index, 'running', null);
+    try {
+      const result = await processItem(items[index], index);
+      if (result && result.status === 'paused') {
+        results[index] = result;
+        onUpdate(index, 'paused', result);
+        return { results, nextIndex: index, paused: true, completed, failed };
+      }
+      if (result && result.status === 'failed') {
+        results[index] = result;
+        failed++;
+        onUpdate(index, 'failed', result);
+        continue;
+      }
+      results[index] = { ...(result || {}), status: 'complete' };
+      completed++;
+      onUpdate(index, 'complete', results[index]);
+    } catch (err) {
+      results[index] = { status: 'failed', error: String(err && err.message ? err.message : err) };
+      failed++;
+      onUpdate(index, 'failed', results[index]);
+    }
+  }
+  return { results, nextIndex: items.length, paused: false, completed, failed };
+}

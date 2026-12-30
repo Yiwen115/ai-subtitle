@@ -58,6 +58,19 @@
           <label class="field-label" for="import-input">匯入字幕</label>
           <input id="import-input" type="file" accept=".srt,.txt">
         </div>
+        <div>
+          <label class="field-label" for="delete-words-input">刪除詞</label>
+          <textarea id="delete-words-input" rows="6" placeholder="一行一個"></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="replace-rules-input">替換</label>
+          <textarea id="replace-rules-input" rows="6" placeholder="原詞→新詞"></textarea>
+          <div class="button-row">
+            <button id="btn-save-rules" class="primary">儲存</button>
+            <button id="btn-clear-rules">清空</button>
+            <span id="rules-status" class="note" role="status"></span>
+          </div>
+        </div>
       </div>
     </details>
   </section>
@@ -78,8 +91,8 @@
         </div>
         <p id="current-cue-label" class="note"></p>
         <div class="button-row">
-          <button id="btn-filler-preview">刪嗯啊</button>
-          <button id="btn-filler-apply" class="primary" disabled>確認刪除</button>
+          <button id="btn-filler-preview">預覽規則</button>
+          <button id="btn-filler-apply" class="primary" disabled>確認套用</button>
         </div>
         <div id="filler-preview" class="preview-list"></div>
       </div>

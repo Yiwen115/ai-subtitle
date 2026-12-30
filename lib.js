@@ -829,19 +829,192 @@ export function applyTrim(cues, preview) {
     .filter((cue) => cue.text && cue.text.trim());
 }
 
+
+// ---------- 使用者自訂刪除與替換 ----------
+// 順序固定為先替換、再刪除：替換結果若命中刪除詞，也會依使用者規則刪掉
+export const DEFAULT_DELETE_WORDS = ['嗯', '啊', '呃', '欸'];
+export const DEFAULT_USER_RULES = { deleteWords: [...DEFAULT_DELETE_WORDS], replacements: [] };
+
+export function parseDeleteWords(text) {
+  return [...new Set(String(text || '').split(/\r?\n/).map((word) => word.trim()).filter(Boolean))];
+}
+
+export function parseReplaceRules(text) {
+  const byFrom = new Map();
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/^(.+?)\s*(?:→|->|=>)\s*(.*)$/);
+    if (!match) continue;
+    const from = match[1].trim();
+    const to = match[2].trim();
+    if (from) byFrom.set(from, { from, to });
+  }
+  return [...byFrom.values()];
+}
+
+export function parseUserRules(deleteText = '', replaceText = '') {
+  return {
+    deleteWords: parseDeleteWords(deleteText),
+    replacements: parseReplaceRules(replaceText),
+  };
+}
+
+export function normalizeUserRules(rules = DEFAULT_USER_RULES) {
+  if (!rules) return { deleteWords: [], replacements: [] };
+  const deleteWords = Array.isArray(rules.deleteWords)
+    ? [...new Set(rules.deleteWords.map((word) => String(word || '').trim()).filter(Boolean))]
+    : parseDeleteWords(rules.deleteText || '');
+  const rawReplacements = Array.isArray(rules.replacements)
+    ? rules.replacements
+    : parseReplaceRules(rules.replaceText || '');
+  const byFrom = new Map();
+  for (const rule of rawReplacements) {
+    const from = String(rule?.from || '').trim();
+    const to = String(rule?.to ?? '').trim();
+    if (from) byFrom.set(from, { from, to });
+  }
+  return { deleteWords, replacements: [...byFrom.values()] };
+}
+
+function applyLiteralRules(text, rules, getFrom, getTo) {
+  const ordered = [...rules]
+    .filter((rule) => getFrom(rule))
+    .sort((a, b) => getFrom(b).length - getFrom(a).length);
+  if (!ordered.length || !text) return { text, hits: [] };
+  let output = '';
+  let index = 0;
+  const hits = [];
+  while (index < text.length) {
+    const rule = ordered.find((candidate) => text.startsWith(getFrom(candidate), index));
+    if (!rule) {
+      output += text[index];
+      index += 1;
+      continue;
+    }
+    const from = getFrom(rule);
+    output += getTo(rule);
+    hits.push({ word: from, from, to: getTo(rule), count: 1 });
+    index += from.length;
+  }
+  return { text: output, hits };
+}
+
+function splitProtectedSegments(text, glossary = []) {
+  const terms = [...new Set((glossary || []).map((term) => String(term || '').trim()).filter(Boolean))]
+    .sort((a, b) => b.length - a.length);
+  if (!terms.length || !text) return [{ text, protected: false }];
+  const segments = [];
+  let buffer = '';
+  let index = 0;
+  while (index < text.length) {
+    const term = terms.find((candidate) => text.startsWith(candidate, index));
+    if (!term) {
+      buffer += text[index];
+      index += 1;
+      continue;
+    }
+    if (buffer) segments.push({ text: buffer, protected: false });
+    segments.push({ text: term, protected: true });
+    buffer = '';
+    index += term.length;
+  }
+  if (buffer) segments.push({ text: buffer, protected: false });
+  return segments;
+}
+
+export function applyUserRulesToText(text, rules = DEFAULT_USER_RULES, glossary = []) {
+  const normalized = normalizeUserRules(rules);
+  const original = cleanCueText(text);
+  // 先替換，同一位置取最長原詞，且替換結果不再連鎖套用其他替換規則
+  const replaced = applyLiteralRules(
+    original,
+    normalized.replacements,
+    (rule) => rule.from,
+    (rule) => rule.to,
+  );
+  // 再刪除；詞庫專有名詞整段保護，刪除詞即使是專有名詞的一部分也不刪
+  const deleteRules = normalized.deleteWords.map((word) => ({ from: word, to: '' }));
+  const deleted = [];
+  const afterDelete = splitProtectedSegments(replaced.text, glossary).map((segment) => {
+    if (segment.protected) return segment.text;
+    const result = applyLiteralRules(segment.text, deleteRules, (rule) => rule.from, () => '');
+    deleted.push(...result.hits);
+    return result.text;
+  }).join('');
+  return {
+    text: cleanCueText(afterDelete.replace(/([，。、；：])\1+/g, '$1')),
+    replaced: replaced.hits,
+    deleted,
+    replacedCount: replaced.hits.length,
+    deletedCount: deleted.length,
+  };
+}
+
+export function userRulesPreview(cues, rules = DEFAULT_USER_RULES, glossary = []) {
+  const normalized = normalizeUserRules(rules);
+  const items = [];
+  let deletedCount = 0;
+  let replacedCount = 0;
+  for (const cue of cues || []) {
+    const original = cleanCueText(cue.text);
+    const result = applyUserRulesToText(original, normalized, glossary);
+    deletedCount += result.deletedCount;
+    replacedCount += result.replacedCount;
+    if (result.text !== original) {
+      items.push({
+        cueId: cue.id,
+        start: cue.start,
+        original,
+        after: result.text,
+        deleted: result.deleted,
+        replaced: result.replaced,
+        deletedCount: result.deletedCount,
+        replacedCount: result.replacedCount,
+        autoApply: true,
+      });
+    }
+  }
+  return {
+    rules: normalized,
+    items,
+    autoItems: items,
+    deletedCount,
+    replacedCount,
+    sentenceCount: items.length,
+  };
+}
+
+export function applyUserRules(cues, previewOrRules = DEFAULT_USER_RULES, glossary = []) {
+  const preview = Array.isArray(previewOrRules?.items)
+    ? previewOrRules
+    : userRulesPreview(cues, previewOrRules, glossary);
+  const byId = new Map(preview.items.map((item) => [item.cueId, item]));
+  return (cues || [])
+    .map((cue) => {
+      const item = byId.get(cue.id);
+      return item ? { ...cue, text: item.after } : cue;
+    })
+    .filter((cue) => cue.text && cue.text.trim());
+}
+
 // ---------- 一鍵自動完成 ----------
-export function autoProcessCues(rawCues, glossary = []) {
+export function autoProcessCues(rawCues, glossary = [], rules = DEFAULT_USER_RULES) {
   const normalized = normalizeCues(rawCues || []);
   const originalCues = JSON.parse(JSON.stringify(normalized));
-  const plan = trimPreview(normalized, 'conservative', glossary);
-  const cues = applyTrim(normalized, plan);
+  const plan = userRulesPreview(normalized, rules, glossary);
+  const cues = applyUserRules(normalized, plan);
   const issues = detectIssues(cues, glossary);
   return {
     cues,
     originalCues,
     preTrimCues: originalCues,
     issues,
-    removedCount: plan.wordCount,
+    removedCount: plan.deletedCount,
+    deletedCount: plan.deletedCount,
+    replacedCount: plan.replacedCount,
+    affectedCount: plan.sentenceCount,
+    rulePlan: plan,
   };
 }
 

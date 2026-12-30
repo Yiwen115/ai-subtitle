@@ -3,7 +3,7 @@ import {
   cuesToSrt, cuesToVtt, cuesToTxt, parseSrt, parseTxtTranscript,
   normalizeCues, parseGlossary, highlightSegments,
   fillerPreview, cleanFillersFromText, detectIssues, ISSUE_CATEGORY_LABELS,
-  trimPreview, applyTrim,
+  DEFAULT_DELETE_WORDS, parseUserRules, userRulesPreview, applyUserRules,
   issuesToTxt, chapterCandidates, chaptersToTxt, wordsToCues,
   autoProcessCues, srtDownload, formatAutoProgress, runAutoQueue,
 } from './lib.js';
@@ -12,6 +12,8 @@ const $ = (id) => document.getElementById(id);
 const els = {
   fileInput: $('file-input'), fileQueue: $('file-queue'), fileInfo: $('file-info'),
   model: $('model-select'), glossary: $('glossary-input'), importInput: $('import-input'),
+  deleteWords: $('delete-words-input'), replaceRules: $('replace-rules-input'),
+  btnSaveRules: $('btn-save-rules'), btnClearRules: $('btn-clear-rules'), rulesStatus: $('rules-status'),
   btnAuto: $('btn-auto'), btnTranscribe: $('btn-transcribe'), btnCancel: $('btn-cancel'), btnContinue: $('btn-continue'),
   progressText: $('progress-text'), progressBar: $('progress-bar'),
   video: $('video'), overlay: $('subtitle-overlay'), currentLabel: $('current-cue-label'),
@@ -84,7 +86,7 @@ function storageKey() {
 function blankResult(file) {
   return {
     file, status: '待處理', cues: [], originalCues: [], preTrimCues: [],
-    issues: [], chapters: [], nextBlock: 0, totalBlocks: 0, error: '',
+    issues: [], chapters: [], nextBlock: 0, totalBlocks: 0, error: '', deletedCount: 0, replacedCount: 0,
   };
 }
 function currentResult() {
@@ -114,6 +116,7 @@ function autosave() {
     } catch { /* 空間不足時略過 */ }
   }
   try { localStorage.setItem('ai-subtitle:glossary', els.glossary.value); } catch {}
+  saveRules();
 }
 function restoreSaved() {
   const key = storageKey();
@@ -134,9 +137,43 @@ function restoreSaved() {
   return false;
 }
 els.glossary.value = localStorage.getItem('ai-subtitle:glossary') || '';
-els.glossary.addEventListener('input', () => { autosave(); renderCues(); });
+const savedDeleteWords = localStorage.getItem('ai-subtitle:delete-words');
+els.deleteWords.value = savedDeleteWords === null ? DEFAULT_DELETE_WORDS.join('\n') : savedDeleteWords;
+els.replaceRules.value = localStorage.getItem('ai-subtitle:replace-rules') || '';
+function clearRulePreview() {
+  state.fillerPlan = null;
+  els.fillerPreview.innerHTML = '';
+  els.btnFillerApply.disabled = true;
+}
+els.glossary.addEventListener('input', () => { clearRulePreview(); autosave(); renderCues(); });
+for (const input of [els.deleteWords, els.replaceRules]) {
+  input.addEventListener('input', () => {
+    els.rulesStatus.textContent = '';
+    clearRulePreview();
+    autosave();
+  });
+}
+function saveRules() {
+  try {
+    localStorage.setItem('ai-subtitle:delete-words', els.deleteWords.value);
+    localStorage.setItem('ai-subtitle:replace-rules', els.replaceRules.value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+els.btnSaveRules.addEventListener('click', () => {
+  els.rulesStatus.textContent = saveRules() ? '已儲存' : '儲存失敗';
+});
+els.btnClearRules.addEventListener('click', () => {
+  els.deleteWords.value = '';
+  els.replaceRules.value = '';
+  clearRulePreview();
+  els.rulesStatus.textContent = saveRules() ? '已清空' : '儲存失敗';
+});
 
 function glossary() { return parseGlossary(els.glossary.value); }
+function userRules() { return parseUserRules(els.deleteWords.value, els.replaceRules.value); }
 
 // ---------- 復原 ----------
 function pushUndo(label) {
@@ -499,19 +536,21 @@ async function runAuto(startIndex = 0) {
       renderFileQueue();
       return { status: 'paused' };
     }
-    const processed = autoProcessCues(state.cues, glossary());
+    const processed = autoProcessCues(state.cues, glossary(), userRules());
     state.cues = processed.cues;
     state.originalCues = processed.originalCues;
     state.preTrimCues = processed.preTrimCues;
     state.issues = processed.issues;
     state.chapters = [];
+    result.deletedCount = processed.deletedCount;
+    result.replacedCount = processed.replacedCount;
     els.btnRestore.disabled = false;
     syncCurrentResult('完成');
     renderAll();
     renderFileQueue();
     autosave();
-    progressPhase('完成', 1);
-    return { status: 'complete', cueCount: state.cues.length, issueCount: state.issues.length };
+    progressPhase(`完成，刪${processed.deletedCount}，替換${processed.replacedCount}`, 1);
+    return { status: 'complete', cueCount: state.cues.length, issueCount: state.issues.length, deletedCount: processed.deletedCount, replacedCount: processed.replacedCount };
   }, {
     startIndex,
     shouldPause: () => state.autoPauseRequested,
@@ -533,7 +572,9 @@ async function runAuto(startIndex = 0) {
   }
   const doneCount = state.results.filter((r) => r.status === '完成').length;
   const failedCount = state.results.filter((r) => r.status === '失敗').length;
-  setProgress(failedCount ? `完成${doneCount}/${state.files.length}支，失敗${failedCount}` : `完成${doneCount}/${state.files.length}支`, 1);
+  const deletedCount = state.results.reduce((sum, r) => sum + (r.deletedCount || 0), 0);
+  const replacedCount = state.results.reduce((sum, r) => sum + (r.replacedCount || 0), 0);
+  setProgress(`完成${doneCount}/${state.files.length}支，刪${deletedCount}，替換${replacedCount}${failedCount ? `，失敗${failedCount}` : ''}`, 1);
   const current = currentResult();
   if ((!current || current.status !== '完成') && doneCount) {
     const firstDone = state.results.findIndex((r) => r.status === '完成');
@@ -729,13 +770,12 @@ $('btn-replace-preview').addEventListener('click', () => {
   });
 });
 
-// ---------- 刪嗯啊（只刪字幕文字，不剪聲音） ----------
-function selectedTrimLevel() {
-  return 'conservative';
+// ---------- 使用者規則（只改字幕文字，不剪聲音） ----------
+function escapeHtml(text) {
+  return String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 $('btn-filler-preview').addEventListener('click', () => {
-  const level = selectedTrimLevel();
-  state.fillerPlan = trimPreview(state.cues, level, glossary());
+  state.fillerPlan = userRulesPreview(state.cues, userRules(), glossary());
   const plan = state.fillerPlan;
   if (!plan.items.length) {
     els.fillerPreview.innerHTML = '<p class="note">無</p>';
@@ -743,17 +783,18 @@ $('btn-filler-preview').addEventListener('click', () => {
     return;
   }
   els.fillerPreview.innerHTML =
-    `<p><strong>刪${plan.wordCount}詞，${plan.sentenceCount}句</strong></p>` +
-    plan.items.slice(0, 30).map((a) => `<div class="preview-item"><span class="issue-time">${formatClock(a.start)}</span><br><span class="before">${a.original}</span><br><span class="after">${a.after}</span></div>`).join('') +
+    `<p><strong>刪${plan.deletedCount}，替換${plan.replacedCount}，${plan.sentenceCount}句</strong></p>` +
+    plan.items.slice(0, 30).map((a) => `<div class="preview-item"><span class="issue-time">${formatClock(a.start)}</span><br><span class="before">${escapeHtml(a.original)}</span><br><span class="after">${escapeHtml(a.after)}</span></div>`).join('') +
     (plan.items.length > 30 ? `<p class="note">共${plan.items.length}項</p>` : '');
-  els.btnFillerApply.disabled = plan.autoItems.length === 0;
+  els.btnFillerApply.disabled = false;
 });
 els.btnFillerApply.addEventListener('click', () => {
   if (!state.fillerPlan) return;
-  pushUndo('刪嗯啊');
+  const plan = state.fillerPlan;
+  pushUndo('套用規則');
   if (!state.preTrimCues.length) state.preTrimCues = JSON.parse(JSON.stringify(state.cues));
-  state.cues = applyTrim(state.cues, state.fillerPlan);
-  els.fillerPreview.innerHTML = '<p class="note">已刪</p>';
+  state.cues = applyUserRules(state.cues, plan);
+  els.fillerPreview.innerHTML = `<p class="note">已套用，刪${plan.deletedCount}，替換${plan.replacedCount}</p>`;
   state.fillerPlan = null;
   els.btnFillerApply.disabled = true;
   renderAll(); autosave();

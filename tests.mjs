@@ -1,0 +1,702 @@
+// 核心邏輯測試：node tests.mjs
+import assert from 'node:assert';
+import {
+  cleanCueText, basicSimplifiedToTraditional, cuesToSrt, cuesToVtt, parseSrt, parseTxtTranscript,
+  normalizeCues, dedupeCues, fillerPreview, cleanFillersFromText,
+  detectIssues, glossaryNearMisses, highlightSegments, chapterCandidates,
+  formatSrtTime, parseGlossary, wordsToCues, trimText, trimPreview, applyTrim,
+  autoProcessCues, srtDownload, formatAutoProgress, runAutoQueue,
+  DEFAULT_DELETE_WORDS, parseUserRules, applyUserRulesToText, userRulesPreview, applyUserRules,
+  parseGlossaryEntries, protectTranslationText, restoreProtectedText,
+  validateTranslation, validateBackTranslation, translateCues,
+  translationCheckIssues, cuesToBilingualSrt, bilingualSrtDownload,
+  normalizeTranslationTargets, naturalSegmentCues, naturalSplitText, wrapChineseText,
+  MAX_CHINESE_LINE_CHARS, detectCueGaps, estimateEtaSeconds, formatEta, cuesToTxt, issuesToTxt, chaptersToTxt,
+} from './lib.js';
+
+let passed = 0;
+const pendingChecks = [];
+function check(name, fn) {
+  fn();
+  passed++;
+  console.log(`通過 ${name}`);
+}
+function checkAsync(name, fn) {
+  pendingChecks.push((async () => {
+    await fn();
+    passed++;
+    console.log(`通過 ${name}`);
+  })());
+}
+
+check('字幕清理不要句號、英文數字前後不加空格', () => {
+  assert.equal(cleanCueText('今天講 AI 字幕，共 3 個重點。'), '今天講AI字幕，共3個重點');
+});
+
+check('SRT時間格式正確', () => {
+  assert.equal(formatSrtTime(3661.234), '01:01:01,234');
+  assert.equal(formatSrtTime(3), '00:00:03,000');
+});
+
+check('SRT匯出含BOM且中文不亂碼、無標示符號', () => {
+  const cues = [{ id: 'a', start: 3, end: 6.297, text: '帶毛孩回家，只需要一天的衝動' }];
+  const blobText = '\ufeff' + cuesToSrt(cues);
+  const bytes = Buffer.from(blobText, 'utf8');
+  assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf], '開頭應為UTF-8 BOM');
+  assert.ok(blobText.includes('帶毛孩回家'));
+  assert.ok(blobText.includes('00:00:03,000 --> 00:00:06,297'));
+  assert.ok(!blobText.includes('<mark'));
+});
+
+check('VTT匯出格式', () => {
+  const vtt = cuesToVtt([{ id: 'a', start: 0, end: 2, text: '測試' }]);
+  assert.ok(vtt.startsWith('WEBVTT'));
+  assert.ok(vtt.includes('00:00:00.000 --> 00:00:02.000'));
+});
+
+check('匯入SRT與TXT', () => {
+  const srt = parseSrt('1\n00:00:01,000 --> 00:00:03,000\n第一句\n\n2\n00:00:04,000 --> 00:00:06,000\n第二句\n');
+  assert.equal(srt.length, 2);
+  assert.equal(srt[1].start, 4);
+  const txt = parseTxtTranscript('[00:05] 有時間的一句\n沒有時間的一句');
+  assert.equal(txt[0].start, 5);
+  assert.equal(txt.length, 2);
+});
+
+check('分段重複句去重', () => {
+  const cues = dedupeCues([
+    { id: '1', start: 19, end: 23.8, text: '陪他一輩子不是一般的寵物記錄網站' },
+    { id: '2', start: 23.8, end: 27, text: '而是一套照護壓力預警不知道該怎麼安排陪他一輩子不是一般的寵物記錄網站' },
+    { id: '3', start: 27, end: 32, text: '而是一套照護壓力預警與重新規劃系統' },
+  ]);
+  assert.equal(cues.length, 2);
+});
+
+check('normalizeCues切長句與修重疊', () => {
+  const cues = normalizeCues([
+    { start: 0, end: 10, text: '這是一句非常非常長的字幕需要被拆開來不然觀眾會來不及看完這一整句話的內容' },
+    { start: 9, end: 12, text: '下一句' },
+  ]);
+  assert.ok(cues.length >= 3);
+  for (let i = 0; i < cues.length - 1; i++) assert.ok(cues[i].end <= cues[i + 1].start + 0.001);
+});
+
+check('一鍵刪贅詞預覽與刪除，預設只刪語氣詞', () => {
+  const cues = [
+    { id: '1', start: 0, end: 4, text: '嗯，那個我們今天啊，要講的是嗯嗯，書法e動' },
+    { id: '2', start: 4, end: 8, text: '然後這個方法，就是說很重要' },
+  ];
+  const preview = fillerPreview(cues, ['interjection']);
+  assert.ok(preview.total >= 3, `應刪至少3個語氣詞，實際${preview.total}`);
+  const cleaned = cleanFillersFromText(cues[0].text, ['interjection']);
+  assert.ok(!cleaned.text.includes('嗯'));
+  assert.ok(cleaned.text.includes('那個'), '那個不預設刪除');
+  assert.ok(cleaned.text.includes('書法e動'));
+  const cleaned2 = cleanFillersFromText(cues[1].text, ['interjection']);
+  assert.equal(cleaned2.text, cues[1].text, '然後與就是說不預設刪除');
+  const cleaned3 = cleanFillersFromText(cues[1].text, ['connector']);
+  assert.ok(!cleaned3.text.startsWith('然後'));
+  console.log(`  贅詞例子 刪前：${cues[0].text}`);
+  console.log(`  贅詞例子 刪後：${cleaned.text}`);
+});
+
+check('詞庫近似比對抓同音錯字', () => {
+  const glossary = parseGlossary('終養承諾\n健檢\n飼養成本');
+  const hits = glossaryNearMisses('把中養承諾拆成每天做得到的計畫', glossary);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].found, '中養承諾');
+  assert.equal(hits[0].suggestion, '終養承諾');
+  const hits2 = glossaryNearMisses('先做承諾漸檢', glossary);
+  assert.ok(hits2.some((h) => h.suggestion === '健檢'));
+});
+
+check('專有名詞、數字、年份、英文標示', () => {
+  const segs = highlightSegments('2026年講AI字幕與書法e動，共3個重點', ['書法e動']);
+  const marked = segs.filter((s) => s.mark).map((s) => s.text);
+  assert.ok(marked.includes('書法e動'));
+  assert.ok(marked.some((t) => t.includes('2026')));
+  assert.ok(marked.some((t) => t.includes('AI')));
+});
+
+check('確認清單分類：專有名詞錯誤、口誤、贅詞、品質', () => {
+  const cues = [
+    { id: '1', start: 0, end: 4, text: '把中養承諾拆成計畫' },
+    { id: '2', start: 4, end: 8, text: '不對，我是說三十天，不對是十四天' },
+    { id: '3', start: 12, end: 13, text: '嗯啊嗯，這句太擠了' },
+    { id: '4', start: 13, end: 30, text: '這是一句顯示時間太久而且內容也非常非常長的字幕觀眾根本來不及看完' },
+  ];
+  const issues = detectIssues(cues, ['終養承諾']);
+  const cats = new Set(issues.map((i) => i.category));
+  assert.ok(cats.has('term'), '應有疑似專有名詞錯誤');
+  assert.ok(cats.has('slip'), '應有疑似老師口誤');
+  assert.ok(cats.has('filler'), '應有贅詞或停頓');
+  assert.ok(cats.has('quality'), '應有字幕品質');
+  const term = issues.find((i) => i.category === 'term');
+  assert.ok(term.suggestion.includes('終養承諾'));
+  assert.ok(term.reason.includes('AI同音聽錯'));
+});
+
+check('章節候選依長停頓與段落詞', () => {
+  const cues = [
+    { id: '1', start: 0, end: 4, text: '今天先介紹課程' },
+    { id: '2', start: 9, end: 13, text: '接下來講第二部分' },
+    { id: '3', start: 13, end: 17, text: '內容繼續' },
+  ];
+  const chapters = chapterCandidates(cues);
+  assert.ok(chapters.length >= 2);
+  assert.equal(chapters[1].start, 9);
+});
+
+
+check('逐字時間戳組成字幕句', () => {
+  const cues = wordsToCues([
+    { start: 3.28, end: 3.56, text: '毛' }, { start: 3.56, end: 3.76, text: '孩' },
+    { start: 3.76, end: 4.34, text: '回家' }, { start: 6.7, end: 6.92, text: '陪' },
+    { start: 6.92, end: 7.32, text: '他一' },
+  ]);
+  assert.equal(cues.length, 2);
+  assert.equal(cues[0].start, 3.28);
+  assert.equal(cues[1].text, '陪他一');
+});
+
+
+check('廢話精簡三種強度', () => {
+  const text = '嗯，那個我們今天要講書法e動，對不對';
+  const conservative = trimText(text, 'conservative', ['書法e動']);
+  assert.ok(!conservative.text.includes('嗯'));
+  assert.ok(conservative.text.includes('那個'), '保守不刪句首那個');
+  assert.ok(conservative.text.includes('對不對'), '保守不刪贅句');
+  const concise = trimText(text, 'concise', ['書法e動']);
+  assert.ok(!concise.text.includes('那個'));
+  assert.ok(!concise.text.includes('對不對'));
+  assert.ok(concise.text.includes('書法e動'), '專有名詞不可刪');
+  console.log(`  精簡例子 刪前：${text}`);
+  console.log(`  精簡例子 刪後：${concise.text}`);
+});
+
+check('廢話精簡刪贅句與重講前半句', () => {
+  const a = trimText('然後就是說，這個方法很重要，你知道嗎', 'concise');
+  assert.ok(!a.text.includes('然後') && !a.text.includes('就是說') && !a.text.includes('你知道嗎'));
+  const b = trimText('我們今天要講，我們今天要講的是文字的生命律動', 'concise', ['文字的生命律動']);
+  assert.equal(b.text, '我們今天要講的是文字的生命律動');
+  const cues = [
+    { id: '1', start: 0, end: 3, text: '我們今天要講' },
+    { id: '2', start: 3, end: 8, text: '我們今天要講的是書法e動' },
+  ];
+  const preview = trimPreview(cues, 'concise', ['書法e動']);
+  assert.ok(preview.autoItems.some((it) => it.category === 'restart'));
+  assert.equal(applyTrim(cues, preview).length, 1);
+});
+
+check('強力精簡整句只標記不一鍵全刪', () => {
+  const cues = [
+    { id: '1', start: 0, end: 4, text: '書法e動是這門課的核心' },
+    { id: '2', start: 4, end: 8, text: '書法e動是這門課的核心' },
+    { id: '3', start: 8, end: 12, text: '題外話，昨天我去喝咖啡塞車' },
+    { id: '4', start: 12, end: 16, text: '接下來講筆法' },
+  ];
+  const preview = trimPreview(cues, 'strong', ['書法e動']);
+  assert.ok(preview.wholeSentenceCount >= 2, `整句候選應至少2句，實際${preview.wholeSentenceCount}`);
+  assert.ok(preview.wholeCandidates.every((it) => it.autoApply === false));
+  assert.equal(applyTrim(cues, preview).length, 4, '一鍵精簡不可刪整句候選');
+  const issues = detectIssues(cues, ['書法e動']);
+  assert.ok(issues.some((i) => i.category === 'trim' && i.action === 'delete-cue'));
+});
+
+check('廢話精簡保護專有名詞數字年份否定與條件句', () => {
+  const glossary = ['書法e動', '文字的生命律動'];
+  const cases = [
+    '嗯，那個2026年書法e動不是不能做，如果沒有完成就不要交，對不對',
+    '然後文字的生命律動共3個重點，只要沒有缺交就不會被扣分，你知道嗎',
+    '嗯，十四天內不要重錄，除非老師說不行，好不好',
+  ];
+  for (const text of cases) {
+    const out = trimText(text, 'strong', glossary).text;
+    for (const keep of ['書法e動', '文字的生命律動', '2026年', '3個', '十四天', '不是', '不能', '如果', '沒有', '不要', '只要', '不會', '除非']) {
+      if (text.includes(keep)) assert.ok(out.includes(keep), `「${keep}」不可被刪，刪後：${out}`);
+    }
+    console.log(`  保護例子 刪後：${out}`);
+  }
+  // 離題候選若含受保護內容，不標記整句刪除
+  const cues = [{ id: '1', start: 0, end: 4, text: '題外話，2026年書法e動不能缺交' }];
+  assert.equal(trimPreview(cues, 'strong', glossary).wholeSentenceCount, 0);
+});
+
+check('廢話預覽統計與原話精簡雙版SRT', () => {
+  const cues = [
+    { id: '1', start: 0, end: 4, text: '嗯，那個我們今天要講書法e動，對不對' },
+    { id: '2', start: 4, end: 8, text: '然後這個方法很重要，你知道嗎' },
+  ];
+  const preview = trimPreview(cues, 'concise', ['書法e動']);
+  assert.ok(preview.wordCount >= 4);
+  assert.equal(preview.sentenceCount, 2);
+  assert.ok(preview.charSaved > 0);
+  const trimmed = applyTrim(cues, preview);
+  const originalSrt = '\ufeff' + cuesToSrt(cues);
+  const trimmedSrt = '\ufeff' + cuesToSrt(trimmed);
+  for (const srt of [originalSrt, trimmedSrt]) {
+    assert.deepEqual([...Buffer.from(srt, 'utf8').slice(0, 3)], [0xef, 0xbb, 0xbf]);
+  }
+  assert.ok(originalSrt.includes('對不對'));
+  assert.ok(!trimmedSrt.includes('對不對'));
+});
+
+check('自動整理去重切句刪嗯啊並產生確認清單', () => {
+  const processed = autoProcessCues([
+    { start: 0, end: 4, text: '嗯，把中養承諾拆成每天做得到的計畫' },
+    { start: 4, end: 8, text: '嗯，把中養承諾拆成每天做得到的計畫' },
+    { start: 8, end: 12, text: '啊，2026年書法e動共3個重點' },
+  ], ['終養承諾', '書法e動']);
+  assert.equal(processed.cues.length, 2, '重複句應去重');
+  assert.ok(!processed.cues.some((c) => c.text.includes('嗯')));
+  assert.ok(processed.cues[0].text.includes('中養承諾'), '疑似專有名詞不可自動改');
+  assert.ok(processed.issues.some((i) => i.category === 'term' && i.suggestion.includes('終養承諾')));
+  assert.ok(processed.cues[1].text.includes('2026年') && processed.cues[1].text.includes('書法e動'));
+  assert.ok(processed.removedCount >= 2);
+});
+
+check('自動完成SRT檔名與BOM', () => {
+  const file = srtDownload([{ id: '1', start: 0, end: 2, text: '測試' }], '第1週課程.mp4');
+  assert.equal(file.filename, '第1週課程-字幕.srt');
+  assert.deepEqual([...Buffer.from(file.text, 'utf8').slice(0, 3)], [0xef, 0xbb, 0xbf]);
+});
+
+check('自動進度短狀態與百分比', () => {
+  assert.equal(
+    formatAutoProgress({ index: 1, total: 3, phase: '辨識中', percent: 45.4, block: 3, totalBlocks: 10 }),
+    '2/3支 辨識中 3/10段 45%',
+  );
+  assert.equal(formatAutoProgress({ phase: '整理中', percent: 100 }), '整理中 100%');
+});
+
+
+check('使用者自訂刪除詞與替換規則解析', () => {
+  assert.deepEqual(DEFAULT_DELETE_WORDS, ['嗯', '啊', '呃', '欸']);
+  const rules = parseUserRules('嗯\n那個\n嗯\n\n', '中養承諾→終養承諾\n壞規則\nAI -> 人工智慧\n中養承諾→終養承諾');
+  assert.deepEqual(rules.deleteWords, ['嗯', '那個']);
+  assert.deepEqual(rules.replacements, [
+    { from: '中養承諾', to: '終養承諾' },
+    { from: 'AI', to: '人工智慧' },
+  ]);
+});
+
+check('使用者規則先替換再刪除且不連鎖替換', () => {
+  const rules = parseUserRules('嗯', '恩→嗯\n嗯→好');
+  const result = applyUserRulesToText('恩，我們開始', rules);
+  assert.equal(result.text, '我們開始', '恩先替換成嗯，再依刪除詞刪掉');
+  assert.equal(result.replacedCount, 1);
+  assert.equal(result.deletedCount, 1);
+  const noCascade = applyUserRulesToText('甲開始', parseUserRules('', '甲→乙\n乙→丙'));
+  assert.equal(noCascade.text, '乙開始', '替換結果不連鎖套用下一條');
+});
+
+check('刪除詞由使用者決定，清空後不強制刪嗯啊', () => {
+  const cues = [{ id: '1', start: 0, end: 4, text: '嗯，我們今天啊，要講書法e動' }];
+  const onlyUm = userRulesPreview(cues, parseUserRules('嗯', ''), ['書法e動']);
+  assert.equal(onlyUm.items[0].after, '我們今天啊，要講書法e動');
+  assert.equal(onlyUm.deletedCount, 1);
+  const cleared = userRulesPreview(cues, parseUserRules('', ''), ['書法e動']);
+  assert.equal(cleared.items.length, 0);
+  assert.equal(cleared.deletedCount, 0);
+  assert.equal(applyUserRules(cues, cleared)[0].text, cues[0].text);
+});
+
+check('詞庫專有名詞不被刪除規則誤刪', () => {
+  const rules = parseUserRules('e\n書法e動\n嗯', '');
+  const result = applyUserRulesToText('嗯，書法e動與e課程', rules, ['書法e動']);
+  assert.equal(result.text, '書法e動與課程');
+  assert.equal(result.deletedCount, 2, '只刪句首嗯與詞庫外的e');
+});
+
+check('使用者規則預覽統計與套用', () => {
+  const cues = [
+    { id: '1', start: 0, end: 4, text: '嗯，中養承諾啊' },
+    { id: '2', start: 4, end: 8, text: '中養承諾很重要' },
+    { id: '3', start: 8, end: 12, text: '沒有要改' },
+  ];
+  const preview = userRulesPreview(cues, parseUserRules('嗯\n啊', '中養承諾→終養承諾'), ['終養承諾']);
+  assert.equal(preview.deletedCount, 2);
+  assert.equal(preview.replacedCount, 2);
+  assert.equal(preview.sentenceCount, 2);
+  assert.deepEqual(applyUserRules(cues, preview).map((cue) => cue.text), [
+    '終養承諾',
+    '終養承諾很重要',
+    '沒有要改',
+  ]);
+});
+
+check('自動完成照使用者規則刪除與替換', () => {
+  const processed = autoProcessCues([
+    { start: 0, end: 4, text: '嗯，中養承諾啊，書法e動' },
+    { start: 4, end: 8, text: '那個我們繼續啊' },
+  ], ['終養承諾', '書法e動'], parseUserRules('嗯\n那個', '中養承諾→終養承諾'));
+  assert.equal(processed.cues[0].text, '終養承諾啊，書法e動', '使用者沒列啊就保留');
+  assert.equal(processed.cues[1].text, '我們繼續啊');
+  assert.equal(processed.deletedCount, 2);
+  assert.equal(processed.replacedCount, 1);
+  assert.equal(processed.affectedCount, 2);
+  assert.ok(processed.originalCues[0].text.includes('中養承諾'), '原稿保留供還原');
+});
+
+checkAsync('多支自動排隊失敗續跑', async () => {
+  const order = [];
+  const queue = await runAutoQueue(['a.mp4', 'b.mp4', 'c.mp4'], async (file) => {
+    order.push(file);
+    if (file === 'b.mp4') throw new Error('讀取失敗');
+    return { cues: [{ text: file }] };
+  });
+  assert.deepEqual(order, ['a.mp4', 'b.mp4', 'c.mp4']);
+  assert.equal(queue.completed, 2);
+  assert.equal(queue.failed, 1);
+  assert.equal(queue.results[1].status, 'failed');
+  assert.equal(queue.results[2].status, 'complete');
+  assert.equal(queue.paused, false);
+});
+
+checkAsync('自動排隊中斷後可繼續', async () => {
+  const first = await runAutoQueue(['a.mp4', 'b.mp4'], async (file, index) => (
+    index === 0 ? { status: 'paused' } : { status: 'complete' }
+  ));
+  assert.equal(first.paused, true);
+  assert.equal(first.nextIndex, 0);
+  const done = [];
+  const second = await runAutoQueue(['a.mp4', 'b.mp4'], async (file) => {
+    done.push(file);
+    return { status: 'complete' };
+  }, { startIndex: first.nextIndex });
+  assert.deepEqual(done, ['a.mp4', 'b.mp4']);
+  assert.equal(second.completed, 2);
+  assert.equal(second.paused, false);
+});
+
+check('語言可同時勾中英加中泰', () => {
+  assert.deepEqual(normalizeTranslationTargets(['en', 'th', 'en', 'zh']), ['en', 'th']);
+});
+
+check('雙語SRT中文上譯文下、檔名與BOM', () => {
+  const cues = [{
+    id: '1', start: 1, end: 4, text: '今天講書法e動',
+    translations: { en: 'Today we discuss 書法e動', th: 'วันนี้เราจะพูดถึง 書法e動' },
+  }];
+  const en = bilingualSrtDownload(cues, '課程影片.mp4', 'en');
+  const th = bilingualSrtDownload(cues, '課程影片.mp4', 'th');
+  assert.equal(en.filename, '課程影片-中英.srt');
+  assert.equal(th.filename, '課程影片-中泰.srt');
+  assert.deepEqual([...Buffer.from(en.text, 'utf8').slice(0, 3)], [0xef, 0xbb, 0xbf]);
+  assert.ok(cuesToBilingualSrt(cues, 'en').includes('今天講書法e動\nToday we discuss 書法e動'));
+  assert.ok(cuesToBilingualSrt(cues, 'th').includes('今天講書法e動\nวันนี้เราจะพูดถึง 書法e動'));
+});
+
+check('詞庫固定譯法與數字年份保護還原', () => {
+  const glossary = parseGlossaryEntries('書法e動=Calligraphy e-Movement');
+  const protectedText = protectTranslationText('書法e動在2026年有30分鐘課程', glossary);
+  assert.ok(!protectedText.text.includes('2026年'));
+  const restored = restoreProtectedText('X0X has a X1X lesson in X2X', protectedText.tokens);
+  assert.equal(restored.text, 'Calligraphy e-Movement has a 2026年 lesson in 30分鐘');
+  assert.equal(restored.missing.length, 0);
+});
+
+check('翻譯檢查抓數字否定條件專名空白照抄與長度', () => {
+  const glossary = parseGlossaryEntries('書法e動');
+  const codes = (source, translated, lang = 'en') =>
+    validateTranslation(source, translated, lang, glossary).map((issue) => issue.code);
+  assert.ok(codes('2026年不能只看30分鐘', 'Only watch it in 2025').includes('missing-number'));
+  assert.ok(codes('2026年不能只看30分鐘', 'Only watch 30分鐘 in 2026年').includes('missing-negation'));
+  assert.ok(codes('如果下雨就不能上課', 'Class is cancelled').includes('missing-condition'));
+  assert.ok(codes('今天講書法e動的文字生命', 'Today is about calligraphy and life').includes('missing-term'));
+  assert.ok(codes('今天講書法e動', '').includes('blank'));
+  assert.ok(codes('今天講書法e動', '今天講書法e動').includes('copied-chinese'));
+  assert.ok(codes('這是一段需要完整翻譯的課程說明文字', 'OK').includes('length'));
+  assert.ok(codes('如果不能完成就不要送出', 'ส่งออกตอนนี้', 'th').includes('missing-negation'));
+  assert.equal(validateTranslation(
+    '如果2026年不能完成書法e動，就不要送出30分鐘版本',
+    'If 書法e動 cannot be completed in 2026年, do not submit the 30分鐘 version',
+    'en', glossary,
+  ).length, 0);
+});
+
+check('回譯檢查抓漏否定數字與專名', () => {
+  const issues = validateBackTranslation(
+    '2026年不能刪除書法e動的30分鐘內容',
+    '2026年刪除書法e動內容',
+    parseGlossaryEntries('書法e動'),
+  );
+  assert.ok(issues.some((issue) => issue.code === 'back-negation'));
+  assert.ok(issues.some((issue) => issue.code === 'back-number'));
+});
+
+checkAsync('翻譯流程逐句進度、失敗保留中文並繼續', async () => {
+  const cues = [
+    { id: '1', start: 0, end: 3, text: '今天講書法e動' },
+    { id: '2', start: 3, end: 6, text: '第二句會失敗' },
+    { id: '3', start: 6, end: 9, text: '第三句繼續完成' },
+  ];
+  const progress = [];
+  const result = await translateCues(cues, ['en', 'th'], async (text, lang) => {
+    if (text.includes('第二句')) throw new Error('模型失敗');
+    return lang === 'en' ? `Translated ${text} with enough words` : `แปลแล้ว ${text} อย่างครบถ้วน`;
+  }, {
+    glossary: parseGlossaryEntries('書法e動'),
+    onProgress: ({ percent }) => progress.push(percent),
+  });
+  assert.equal(result.total, 6);
+  assert.equal(result.translated, 4);
+  assert.equal(result.failed, 2);
+  assert.equal(result.cues[1].text, '第二句會失敗');
+  assert.equal(result.cues[1].translations.en, '');
+  assert.equal(result.cues[1].translationStatus.en, 'failed');
+  assert.ok(result.cues[2].translations.en.includes('第三句'));
+  assert.equal(progress[progress.length - 1], 100);
+  const issues = translationCheckIssues(result.cues, ['en', 'th']);
+  assert.ok(issues.some((issue) => issue.cueId === '2' && issue.reason.includes('未翻譯')));
+  assert.ok(cuesToBilingualSrt(result.cues, 'en').includes('第二句會失敗\n'));
+});
+
+checkAsync('翻譯檢查不過集中列確認清單並回譯核對', async () => {
+  const cues = [{ id: '1', start: 0, end: 4, text: '如果2026年不能完成，就不要送出' }];
+  const result = await translateCues(cues, ['en'], async () => 'Submit it in 2026年', {
+    backTranslator: async () => '在2026年送出',
+  });
+  assert.equal(result.cues[0].translationStatus.en, 'check');
+  const issues = translationCheckIssues(result.cues, ['en']);
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].category, 'translation');
+  assert.ok(issues[0].reason.includes('疑似漏否定詞'));
+  assert.ok(issues[0].reason.includes('疑似漏條件句'));
+  assert.ok(issues[0].reason.includes('回譯疑似漏否定'));
+  assert.equal(issues[0].backTranslation, '在2026年送出');
+});
+
+checkAsync('匯入中文SRT後翻譯保留原時間軸', async () => {
+  const imported = parseSrt(`1
+00:00:01,500 --> 00:00:04,250
+今天講書法e動
+
+2
+00:00:05,000 --> 00:00:08,000
+2026年不能只看30分鐘
+`);
+  const result = await translateCues(imported, ['en'], async (text) =>
+    text.includes('X0X') && text.includes('X1X')
+      ? 'In X0X, do not watch only X1X of it'
+      : 'Today we discuss X0X in this lesson', {
+    glossary: parseGlossaryEntries('書法e動'),
+  });
+  assert.equal(result.cues[0].start, 1.5);
+  assert.equal(result.cues[0].end, 4.25);
+  assert.equal(result.cues[1].start, 5);
+  const file = bilingualSrtDownload(result.cues, '匯入字幕.srt', 'en');
+  assert.equal(file.filename, '匯入字幕-中英.srt');
+  assert.ok(file.text.includes('00:00:01,500 --> 00:00:04,250\n今天講書法e動\nToday we discuss 書法e動'));
+  assert.ok(file.text.includes('00:00:05,000 --> 00:00:08,000\n2026年不能只看30分鐘\nIn 2026年, do not watch only 30分鐘'));
+});
+
+check('匯入既有雙語SRT保留譯文', () => {
+  const cues = parseSrt(`1
+00:00:01,000 --> 00:00:03,000
+今天講書法e動
+Today we discuss 書法e動
+`);
+  assert.equal(cues[0].text, '今天講書法e動');
+  assert.equal(cues[0].translations.en, 'Today we discuss 書法e動');
+  assert.equal(cues[0].translationStatus.en, 'ok');
+});
+
+
+check('自然斷句接碎句重切，中文一行不超過15字', () => {
+  const input = [
+    { id: '1', start: 54.66, end: 61.74, text: '裡面的價值有5億的價值奧德賽公司宣稱這是他們找到' },
+    { id: '2', start: 61.74, end: 66.88, text: '的所以他們應該屬於他們的財寶可是西班牙政府認為' },
+    { id: '3', start: 66.88, end: 70, text: '這個已經是已經可以找到這個船的' },
+    { id: '4', start: 70.86, end: 76.12, text: '船艦的這個船東因此應該歸屬西班牙後來纏送了五年' },
+    { id: '5', start: 76.12, end: 76.48, text: '之後' },
+  ];
+  const cues = naturalSegmentCues(input);
+  console.log(`  自然斷句例子：${cues.map((c) => c.text).join('／')}`);
+  assert.equal(MAX_CHINESE_LINE_CHARS, 15);
+  for (const cue of cues) {
+    for (const line of cue.text.split('\n')) assert.ok([...line].length <= 15, `超過15字：${line}`);
+    assert.ok(!['之後', '的', '了', '所以', '因此'].includes(cue.text), `孤零零碎句：${cue.text}`);
+    assert.ok(!/^[的了嗎呢吧]/.test(cue.text), `句首孤字：${cue.text}`);
+    assert.ok(!/(所以|因此|可是|但是|因為|後來)$/.test(cue.text), `句尾轉折詞孤立：${cue.text}`);
+    assert.ok(cue.end - cue.start >= 0.99, `每句至少約1秒：${cue.text} ${cue.end - cue.start}`);
+  }
+  for (let i = 0; i < cues.length - 1; i++) assert.ok(cues[i].end <= cues[i + 1].start + 0.001, '時間不可重疊');
+  assert.equal(cues[0].start, 54.66, '總開始不變');
+  assert.equal(cues[cues.length - 1].end, 76.48, '總結束不變');
+  assert.equal(cues.map((c) => c.text).join(''), input.map((c) => c.text).join(''), '不刪字不改字');
+  assert.ok(cues.some((c) => c.text.startsWith('奧德賽公司')));
+  assert.ok(cues.some((c) => c.text.startsWith('所以')));
+  assert.ok(cues.some((c) => c.text.startsWith('可是')));
+  assert.ok(cues[cues.length - 1].text.endsWith('之後'));
+  // 自動完成也預設自然斷句
+  const processed = autoProcessCues(input, [], parseUserRules('', ''));
+  assert.ok(processed.cues.every((cue) => [...cue.text].length <= 15));
+  assert.ok(!processed.cues.some((cue) => cue.text === '之後'));
+});
+
+check('短碎句併入前後句與匯出逐行15字', () => {
+  const cues = naturalSegmentCues([
+    { id: '1', start: 0, end: 3, text: '我們先看這張圖' },
+    { id: '2', start: 3, end: 3.4, text: '之後' },
+    { id: '3', start: 3.4, end: 7, text: '再來討論大家剛剛提出來的問題' },
+    { id: '4', start: 7, end: 7.3, text: '了' },
+  ]);
+  assert.ok(!cues.some((cue) => ['之後', '了'].includes(cue.text)));
+  assert.ok(cues.every((cue) => [...cue.text].length <= 15));
+  const long = '今天我們要講的是書法e動這門課的文字生命律動所以大家要先看第一單元的內容';
+  for (const line of wrapChineseText(long, ['書法e動']).split('\n')) {
+    assert.ok([...line].length <= 15, `匯出行超過15字：${line}`);
+  }
+  const srt = cuesToSrt([{ id: 'x', start: 0, end: 9, text: long }]);
+  for (const line of srt.split('\n')) {
+    if (/[\u3400-\u9fff]/.test(line)) assert.ok([...line].length <= 15, `SRT行超過15字：${line}`);
+  }
+  assert.ok(naturalSplitText(long, ['書法e動']).every((part) => [...part].length <= 15));
+});
+
+checkAsync('匯入中文SRT自然斷句後才翻譯，雙語中文逐行15字', async () => {
+  const imported = parseSrt(`1
+00:00:54,660 --> 00:01:01,740
+裡面的價值有5億的價值奧德賽公司宣稱這是他們找到
+
+2
+00:01:01,740 --> 00:01:06,880
+的所以他們應該屬於他們的財寶可是西班牙政府認為
+
+3
+00:01:16,120 --> 00:01:16,480
+之後
+`);
+  const segmented = naturalSegmentCues(imported);
+  assert.ok(segmented.every((cue) => [...cue.text].length <= 15));
+  assert.ok(!segmented.some((cue) => cue.text === '之後'));
+  const result = await translateCues(segmented, ['en'], async (text) => `Translated: ${text} in full`);
+  const srt = cuesToBilingualSrt(result.cues, 'en');
+  for (const block of srt.trim().split(/\n\s*\n/)) {
+    const lines = block.split('\n').slice(2);
+    assert.ok(lines.length >= 2, '雙語應有中文與譯文');
+    for (const line of lines.slice(0, -1)) {
+      assert.ok([...line].length <= 15, `雙語中文行超過15字：${line}`);
+    }
+    assert.ok(lines[lines.length - 1].startsWith('Translated:'), '譯文在中文下方');
+  }
+});
+
+
+check('自然斷句語意詞組斷點，多組人工可讀', () => {
+  const cases = [
+    '裡面的價值有5億的價值奧德賽公司宣稱這是他們找到的所以他們應該屬於他們的財寶可是西班牙政府認為這個已經是已經可以找到這個船的船艦的這個船東因此應該歸屬西班牙後來纏送了五年之後',
+    '我們先看這張圖之後再來討論大家剛剛提出來的問題了',
+    '老師說這門課最重要的是觀察紀錄所以同學每週都要上傳照片和心得',
+    '這個方法可以幫助學生整理思緒但是需要老師先示範一次給大家看',
+  ];
+  for (const text of cases) {
+    const parts = naturalSplitText(text);
+    console.log(`  斷句：${parts.join('／')}`);
+    assert.equal(parts.join(''), text, '不改字不刪字');
+    for (const part of parts) {
+      assert.ok([...part].length <= 15, `超過15字：${part}`);
+      assert.ok([...part].length >= 4, `太碎：${part}`);
+      assert.ok(!/^[的了嗎呢吧]/.test(part), `句首孤字：${part}`);
+      assert.ok(!/(所以|因此|可是|但是|因為|這個|那個|一個|不能|都要)$/.test(part), `句尾切開詞組：${part}`);
+      assert.ok(!['之後', '的', '了'].includes(part), `孤零零碎句：${part}`);
+    }
+  }
+  const screenshot = naturalSplitText(cases[0]);
+  assert.ok(screenshot.some((p) => p.startsWith('奧德賽公司宣稱')), '機構主詞不斷開');
+  assert.ok(screenshot.some((p) => p.startsWith('可是西班牙政府')), '轉折詞前斷');
+  assert.ok(screenshot[screenshot.length - 1].endsWith('五年之後'), '之後併回前句');
+  assert.ok(!screenshot.some((p) => p.startsWith('的')), '無句首的');
+});
+
+check('自然斷句後時間自動對齊，總起訖不變不重疊', () => {
+  const cues = naturalSegmentCues([
+    { id: '1', start: 10, end: 18, text: '裡面的價值有5億的價值奧德賽公司宣稱這是他們找到' },
+    { id: '2', start: 18, end: 24, text: '的所以他們應該屬於他們的財寶可是西班牙政府認為' },
+  ], [], { force: true });
+  assert.equal(cues[0].start, 10);
+  assert.equal(cues[cues.length - 1].end, 24);
+  for (let i = 0; i < cues.length; i++) {
+    assert.ok(cues[i].end > cues[i].start, '每句時間遞增');
+    if (i > 0) assert.ok(cues[i].start >= cues[i - 1].end - 0.001, '不重疊');
+  }
+});
+
+check('空檔偵測保留原時間，確認清單列空檔，匯出不含空檔標示', () => {
+  const input = [
+    { id: 'a', start: 0, end: 2, text: '第一句話說完了' },
+    { id: 'b', start: 5.5, end: 8, text: '第二句話開始了' },
+    { id: 'c', start: 8.4, end: 10, text: '第三句接著說' },
+  ];
+  const gaps = detectCueGaps(input);
+  assert.equal(gaps.length, 2);
+  assert.equal(gaps[0].seconds, 3.5);
+  assert.equal(gaps[0].large, true);
+  assert.equal(gaps[1].large, false);
+  const segmented = naturalSegmentCues(input, [], { force: true });
+  const segGaps = detectCueGaps(segmented);
+  assert.ok(segGaps.some((g) => g.large && Math.abs(g.seconds - 3.5) < 0.01), '大空檔保留不填滿');
+  const gapIssues = detectIssues(segmented).filter((i) => i.category === 'gap');
+  assert.equal(gapIssues.length, 1);
+  assert.equal(gapIssues[0].gapSeconds, 3.5);
+  assert.match(gapIssues[0].reason, /空3\.5秒/);
+  for (const exported of [cuesToSrt(segmented), cuesToVtt(segmented), cuesToTxt(segmented)]) {
+    assert.ok(!exported.includes('空檔'), '匯出不含空檔標示');
+  }
+});
+
+check('預計時間依速度估算，剛開始顯示計算中', () => {
+  assert.equal(estimateEtaSeconds({ done: 0, total: 10, elapsedMs: 5000 }), null);
+  assert.equal(formatEta(null), '預計計算中');
+  assert.equal(formatEta(estimateEtaSeconds({ done: 5, total: 10, elapsedMs: 60000 })), '預計1分鐘');
+  assert.equal(formatEta(30), '預計30秒');
+  assert.match(formatAutoProgress({ phase: '辨識中', percent: 50, block: 5, totalBlocks: 10, etaSeconds: 180 }), /預計3分鐘/);
+  assert.match(formatAutoProgress({ phase: '翻譯中', percent: 10, block: 2, totalBlocks: 20, etaSeconds: null, unit: '句' }), /2\/20句.*預計計算中/);
+});
+
+checkAsync('翻譯批次處理，回譯只查有問題句', async () => {
+  const cues = [
+    { id: '1', start: 0, end: 2, text: '今天天氣很好' },
+    { id: '2', start: 2, end: 4, text: '如果不能完成就不要送出' },
+    { id: '3', start: 4, end: 6, text: '我們明天見' },
+  ];
+  let batchCalls = 0;
+  let singleCalls = 0;
+  let backCalls = 0;
+  const result = await translateCues(cues, ['en'],
+    async () => { singleCalls++; return 'Single translation here'; },
+    {
+      batchTranslator: async (texts) => {
+        batchCalls++;
+        return texts.map((t) => (t.includes('不能') ? 'Submit it when done' : 'A fine translation here'));
+      },
+      backTranslator: async () => { backCalls++; return '如果完成就送出'; },
+    });
+  assert.equal(batchCalls, 1, '同語言一批送');
+  assert.equal(singleCalls, 0, '批次成功不逐句');
+  assert.equal(backCalls, 1, '只有否定遺失的問題句回譯');
+  assert.equal(result.cues[0].translationStatus.en, 'ok');
+  assert.equal(result.cues[1].translationStatus.en, 'check');
+});
+
+
+check('輸出不能簡體，雲端簡體樣本全轉繁體', () => {
+  const simplified = '这是个承诺见解四主未时禁忌请不吝点赞订阅转发打赏支持';
+  const traditional = '這是個承諾見解四主未時禁忌請不吝點讚訂閱轉發打賞支持';
+  assert.equal(basicSimplifiedToTraditional(simplified), traditional);
+  assert.equal(cleanCueText(simplified), traditional);
+  const cues = [{ id: 's1', start: 0, end: 3, text: simplified, translations: { en: 'Please subscribe' } }];
+  for (const exported of [cuesToSrt(cues), cuesToVtt(cues), cuesToTxt(cues), cuesToBilingualSrt(cues, 'en')]) {
+    assert.ok(!/[这个时请点赞订阅转发]/.test(exported), exported);
+    assert.ok(exported.includes('這是個承諾'), exported);
+  }
+  const imported = parseSrt('1\n00:00:00,000 --> 00:00:03,000\n' + simplified + '\n');
+  assert.equal(imported[0].text, traditional);
+  assert.ok(!/[这个时请点赞订阅转发]/.test(issuesToTxt([{ category: 'format', start: 0, original: simplified, term: '点赞', suggestion: simplified, backTranslation: simplified, statusLabel: '未確認' }])));
+  assert.ok(!/[这个时请点赞订阅转发]/.test(chaptersToTxt([{ start: 0, title: simplified }])));
+});
+
+
+await Promise.all(pendingChecks);
+console.log(`\n全部${passed}項測試通過`);

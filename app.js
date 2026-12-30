@@ -68,23 +68,36 @@ document.querySelectorAll('[data-step-link]').forEach((a) => {
   });
 });
 
-// ---------- 簡轉繁（OpenCC，載入失敗時用基本對照表） ----------
-let openccConvert = null;
-async function initOpenCC() {
-  try {
-    const mod = await import('https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/esm/cn2t.js');
-    openccConvert = mod.Converter({ from: 'cn', to: 'tw' });
-  } catch {
-    try {
-      const mod = await import('https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/+esm');
-      openccConvert = mod.Converter({ from: 'cn', to: 'tw' });
-    } catch { openccConvert = null; }
-  }
-}
-initOpenCC();
+// ---------- 簡轉繁（本機OpenCC，lib.js靜態載入） ----------
 function toTraditional(text) {
-  const t = openccConvert ? openccConvert(text) : basicSimplifiedToTraditional(text);
-  return cleanCueText(t);
+  return cleanCueText(text);
+}
+function convertCuesTraditional(cues) {
+  for (const cue of cues || []) {
+    if (cue.text) cue.text = toTraditional(cue.text);
+    for (const lang of Object.keys(cue.backTranslations || {})) {
+      cue.backTranslations[lang] = toTraditional(cue.backTranslations[lang]);
+    }
+  }
+  return cues;
+}
+function convertAllTraditional() {
+  convertCuesTraditional(state.cues);
+  convertCuesTraditional(state.originalCues);
+  convertCuesTraditional(state.preTrimCues);
+  for (const result of state.results || []) {
+    convertCuesTraditional(result.cues);
+    convertCuesTraditional(result.originalCues);
+    convertCuesTraditional(result.preTrimCues);
+  }
+  for (const issue of state.issues || []) {
+    for (const key of ['original', 'term', 'suggestion', 'backTranslation']) {
+      if (issue[key]) issue[key] = basicSimplifiedToTraditional(issue[key]);
+    }
+  }
+  for (const chapter of state.chapters || []) {
+    if (chapter.title) chapter.title = basicSimplifiedToTraditional(chapter.title);
+  }
 }
 
 // ---------- 自動存檔 ----------
@@ -1115,6 +1128,7 @@ function highlightHtml(text) {
   }).join('');
 }
 function renderCues() {
+  convertAllTraditional();
   const has = state.cues.length > 0;
   $('btn-export-srt').disabled = !has;
   for (const lang of ['en', 'th']) {
@@ -1285,7 +1299,7 @@ function currentCue() {
 els.video.addEventListener('timeupdate', () => {
   const cue = currentCue();
   els.overlay.textContent = cue
-    ? [cue.text, ...translationTargets().map((lang) => cue.translations?.[lang]).filter(Boolean)].join('\n')
+    ? [toTraditional(cue.text), ...translationTargets().map((lang) => cue.translations?.[lang]).filter(Boolean)].join('\n')
     : '';
   els.currentLabel.textContent = cue ? `${state.cues.indexOf(cue) + 1}，${formatClock(cue.start)}-${formatClock(cue.end)}` : '';
   document.querySelectorAll('.cue-row').forEach((row) => {
@@ -1407,6 +1421,7 @@ $('btn-detect-issues').addEventListener('click', () => {
   renderIssues(); autosave();
 });
 function renderIssues() {
+  convertAllTraditional();
   els.btnExportIssues.disabled = state.issues.length === 0;
   if (!state.issues.length) {
     els.issueList.innerHTML = '';
@@ -1491,6 +1506,7 @@ function renderIssues() {
   }
 }
 els.btnExportIssues.addEventListener('click', () => {
+  convertAllTraditional();
   const withLabels = state.issues.map((i) => ({ ...i, statusLabel: STATUS_LABELS[i.status] }));
   download(new Blob(['\ufeff' + issuesToTxt(withLabels, state.currentFile?.name || '')], { type: 'text/plain;charset=utf-8' }),
     `${baseName()}-確認清單.txt`);
@@ -1502,6 +1518,7 @@ $('btn-chapters').addEventListener('click', () => {
   renderChapters(); autosave();
 });
 function renderChapters() {
+  convertAllTraditional();
   els.btnExportChapters.disabled = state.chapters.length === 0;
   els.chapterList.innerHTML = '';
   for (const chapter of state.chapters) {
@@ -1517,6 +1534,7 @@ function renderChapters() {
   }
 }
 els.btnExportChapters.addEventListener('click', () => {
+  convertAllTraditional();
   download(new Blob(['\ufeff' + chaptersToTxt(state.chapters)], { type: 'text/plain;charset=utf-8' }), `${baseName()}-章節時間戳.txt`);
 });
 
@@ -1532,6 +1550,8 @@ function exportWarning(lang = null) {
 }
 function downloadResultSrt(result, lang = null) {
   if (!result || !result.cues.length) return;
+  convertAllTraditional();
+  convertCuesTraditional(result.cues);
   const file = lang
     ? bilingualSrtDownload(result.cues, result.file.name, lang)
     : srtDownload(result.cues, result.file.name);
@@ -1565,6 +1585,7 @@ function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 $('btn-export-srt').addEventListener('click', () => {
+  convertAllTraditional();
   setCurrentStep(4);
   // UTF-8 with BOM：開頭加 \ufeff，Windows與摩課師後台讀中文不亂碼
   const file = srtDownload(state.cues, state.currentFile?.name || state.importedName || '字幕');
@@ -1573,6 +1594,7 @@ $('btn-export-srt').addEventListener('click', () => {
 });
 for (const lang of ['en', 'th']) {
   $(`btn-export-${lang}-srt`).addEventListener('click', () => {
+    convertAllTraditional();
     setCurrentStep(4);
     const file = bilingualSrtDownload(state.cues, state.currentFile?.name || state.importedName || '字幕', lang);
     download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
@@ -1580,6 +1602,7 @@ for (const lang of ['en', 'th']) {
   });
 }
 $('btn-export-original-srt').addEventListener('click', () => {
+  convertAllTraditional();
   setCurrentStep(4);
   const source = state.preTrimCues.length ? state.preTrimCues : (state.originalCues.length ? state.originalCues : state.cues);
   const blob = new Blob(['\ufeff' + cuesToSrt(source)], { type: 'text/plain;charset=utf-8' });
@@ -1587,9 +1610,11 @@ $('btn-export-original-srt').addEventListener('click', () => {
   els.exportNote.textContent = `已下載，${source.length}句`;
 });
 $('btn-export-vtt').addEventListener('click', () => {
+  convertAllTraditional();
   download(new Blob(['\ufeff' + cuesToVtt(state.cues)], { type: 'text/plain;charset=utf-8' }), `${baseName()}-字幕.vtt`);
 });
 $('btn-export-txt').addEventListener('click', () => {
+  convertAllTraditional();
   download(new Blob(['\ufeff' + cuesToTxt(state.cues)], { type: 'text/plain;charset=utf-8' }), `${baseName()}-逐字稿.txt`);
 });
 

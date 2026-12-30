@@ -1,3 +1,4 @@
+import { Converter } from './opencc-cn2t.js';
 // 純函式邏輯：字幕清理、切句、去重、疑似問題偵測、匯出格式
 // 這個檔案同時被瀏覽器 app.js 與 Node 測試 tests.mjs 使用
 
@@ -6,46 +7,17 @@ export function uid(prefix = 'cue') {
   return `${prefix}-${Date.now().toString(36)}-${(uidCounter++).toString(36)}`;
 }
 
-const SIMPLIFIED_MAP = {
-  '这': '這', '个': '個', '们': '們', '为': '為', '与': '與', '时': '時', '间': '間',
-  '现': '現', '实': '實', '国': '國', '学': '學', '习': '習', '课': '課', '讲': '講',
-  '说': '說', '话': '話', '语': '語', '认': '認', '识': '識', '让': '讓', '过': '過',
-  '还': '還', '进': '進', '远': '遠', '运': '運', '动': '動', '开': '開', '关': '關',
-  '闭': '閉', '问': '問', '题': '題', '应': '應', '该': '該', '对': '對', '错': '錯',
-  '点': '點', '线': '線', '网': '網', '络': '絡', '计': '計', '划': '劃', '规': '規',
-  '养': '養', '宠': '寵', '记': '記', '录': '錄', '预': '預', '警': '警', '渐': '漸',
-  '检': '檢', '数': '數', '据': '據', '资': '資', '讯': '訊', '电': '電', '脑': '腦',
-  '书': '書', '写': '寫', '读': '讀', '听': '聽', '见': '見', '观': '觀', '觉': '覺',
-  '发': '發', '达': '達', '选': '選', '择': '擇', '变': '變', '化': '化', '产': '產',
-  '业': '業', '务': '務', '员': '員', '师': '師', '长': '長', '门': '門', '问': '問',
-  '间': '間', '阳': '陽', '阴': '陰', '难': '難', '简': '簡', '单': '單', '复': '複',
-  '杂': '雜', '历': '歷', '史': '史', '经': '經', '济': '濟', '环': '環', '境': '境',
-  '态': '態', '统': '統', '结': '結', '构': '構', '图': '圖', '表': '表', '显': '顯',
-  '示': '示', '内': '內', '容': '容', '页': '頁', '节': '節', '章': '章', '段': '段',
-  '总': '總', '结': '結', '论': '論', '证': '證', '据': '據', '实': '實', '验': '驗',
-  '测': '測', '试': '試', '结': '結', '果': '果', '较': '較', '较': '較', '优': '優',
-  '势': '勢', '趋': '趨', '势': '勢', '响': '響', '应': '應', '声': '聲', '音': '音',
-  '视': '視', '频': '頻', '录': '錄', '影': '影', '图': '圖', '像': '像', '画': '畫',
-  '质': '質', '量': '量', '标': '標', '准': '準', '确': '確', '误': '誤', '差': '差',
-  '异': '異', '同': '同', '类': '類', '别': '別', '种': '種', '属': '屬', '层': '層',
-  '级': '級', '阶': '階', '段': '段', '范': '範', '围': '圍', '广': '廣', '泛': '泛',
-  '应': '應', '用': '用', '处': '處', '理': '理', '处': '處', '置': '置', '备': '備',
-  '份': '份', '档': '檔', '案': '案', '储': '儲', '存': '存', '读': '讀', '取': '取',
-  '输': '輸', '入': '入', '输': '輸', '出': '出', '转': '轉', '换': '換', '译': '譯',
-  '翻': '翻', '释': '釋', '词': '詞', '汇': '彙', '词': '詞', '库': '庫', '专': '專',
-  '业': '業', '术': '術', '语': '語', '称': '稱', '谓': '謂', '义': '義', '务': '務',
-  '责': '責', '任': '任', '权': '權', '利': '利', '义': '義', '务': '務', '规': '規',
-  '则': '則', '制': '制', '度': '度', '标': '標', '准': '準', '规': '規', '范': '範',
-};
-
+// 本機打包OpenCC簡轉繁，靜態載入完成才執行，避免雲端簡體在轉換器未就緒時外洩
+const openccConvert = Converter({ from: 'cn', to: 'tw' });
 export function basicSimplifiedToTraditional(text) {
-  return String(text || '').split('').map((ch) => SIMPLIFIED_MAP[ch] || ch).join('');
+  return openccConvert(String(text || '')).replaceAll('點贊', '點讚');
 }
+export const toTraditionalText = basicSimplifiedToTraditional;
 
 // 字幕清理：不要句號、英文與數字前後不加空格、去掉多餘空白與標點
 // 只做格式清理，不改原意；專有名詞同音字不在這裡自動改
 export function cleanCueText(text) {
-  let t = String(text || '').trim();
+  let t = basicSimplifiedToTraditional(String(text || '')).trim();
   t = t.replace(/。/g, '，');
   t = t.replace(/\s+/g, ' ');
   // 中文與英文/數字之間不留空格
@@ -872,11 +844,11 @@ export function issuesToTxt(issues, fileName = '') {
   for (const issue of issues) {
     const label = ISSUE_CATEGORY_LABELS[issue.category] || issue.category;
     if (label !== current) { lines.push(`【${label}】`); current = label; }
-    lines.push(`${formatClock(issue.start)}｜${issue.original}`);
-    if (issue.term) lines.push(`　${issue.term}`);
+    lines.push(`${formatClock(issue.start)}｜${basicSimplifiedToTraditional(issue.original || '')}`);
+    if (issue.term) lines.push(`　${basicSimplifiedToTraditional(issue.term)}`);
     if (issue.translated) lines.push(`　譯文：${issue.translated}`);
-    if (issue.backTranslation) lines.push(`　回譯：${issue.backTranslation}`);
-    if (issue.suggestion) lines.push(`　→${issue.suggestion}`);
+    if (issue.backTranslation) lines.push(`　回譯：${basicSimplifiedToTraditional(issue.backTranslation)}`);
+    if (issue.suggestion) lines.push(`　→${basicSimplifiedToTraditional(issue.suggestion)}`);
     if (issue.reason) lines.push(`　${issue.reason}`);
     lines.push(`　${issue.statusLabel || '未確認'}`);
     lines.push('');
@@ -903,7 +875,7 @@ export function chapterCandidates(cues) {
 }
 
 export function chaptersToTxt(chapters) {
-  return chapters.map((c) => `${formatClock(c.start)} ${c.title}`).join('\n') + '\n';
+  return chapters.map((c) => `${formatClock(c.start)} ${basicSimplifiedToTraditional(c.title || '')}`).join('\n') + '\n';
 }
 
 // 逐字時間戳模式：把逐字結果依停頓與長度組成字幕句，時間比段落模式準但辨識慢很多

@@ -18,11 +18,11 @@ import {
   normalizeExportMode, exportModePlan, exportSummary, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, setReferenceModel, powerDirectorMcpGuide, powerDirectorMcpInstructionFile,
   editingStyleProfile, editingStyleSummary, applyEditingStyle, editingStyleSkillMarkdown,
-} from './lib.js?v=20261231-1640';
+} from './lib.js?v=20261231-1655';
 
 const $ = (id) => document.getElementById(id);
 // 輕量參考模型：邊界機率、詞庫、修正、翻譯記憶，載不到就用內建規則
-fetch('reference-model.json?v=20261231-1640').then((r) => r.ok ? r.json() : null)
+fetch('reference-model.json?v=20261231-1655').then((r) => r.ok ? r.json() : null)
   .then((model) => { if (model) { setReferenceModel(model); renderStyleCard(); } }).catch(() => {});
 const els = {
   fileInput: $('file-input'), fileQueue: $('file-queue'), fileInfo: $('file-info'),

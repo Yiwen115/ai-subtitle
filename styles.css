@@ -1024,3 +1024,75 @@ mark.filler{background:rgba(255,255,255,.08);color:#b9b9c4;text-decoration:line-
 .style-card .style-stats{display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 0;border-top:1px solid #333;border-bottom:1px solid #333;font-variant-numeric:tabular-nums}
 .style-card .style-stats span{font-size:12.5px;color:#b9b9c4}
 .style-card .style-stats strong{color:#ffd21f;font-size:15px}
+
+/* 設計品味定版：字幕黃是唯一記憶點，其餘黑白灰
+   前端反通用，時間碼等寬、字幕條標題、細線分隔，不靠漸變光暈撐場面
+   批評修正，小字對比、焦點看得見、觸控目標夠大、常用操作不位移
+   微互動，120到200毫秒ease-out、按壓縮小、hover只給精準指標、減少動態全停 */
+:root{
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  --dur-fast:120ms;--dur:180ms;--dur-slow:260ms;
+  --ink-2:#c9c9d1;--muted-2:#aeb0ba;
+  --focus-ring:0 0 0 2px #0d0d11,0 0 0 4px #ffd21f;
+  --mono:ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
+}
+::selection{background:#ffd21f;color:#111}
+body{font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
+  text-rendering:optimizeLegibility}
+h1,h2,h3,.playing-title,.wizard-card h3{text-wrap:balance}
+.note,.panel .note,.panel .field-label,.wizard-hint,.wizard-status{color:var(--muted-2)}
+.cue-times input,.demo-readout strong,.cut-recommend-time,.issue-time,
+#wave-time,.part-export-row span,.style-card .style-stats{font-family:var(--mono);
+  font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+/* 焦點一定要看得見，鍵盤校對的人靠它定位 */
+:focus-visible{outline:none;box-shadow:var(--focus-ring)}
+.cue-main textarea:focus-visible{box-shadow:0 0 0 1px #ffd21f}
+.splitter:focus-visible{box-shadow:none}
+button:active:not(:disabled),.wizard-primary:active:not(:disabled),
+.preview-import:active,.entry-btn:active{transform:scale(.97);
+  transition:transform var(--dur-fast) var(--ease-out)}
+button,.wizard-primary,.preview-import,.entry-btn,.editor-rail button,
+.cue-row,.media-card,.wizard-card,.preview-wrap,.ai-assistant>summary{
+  transition:background-color var(--dur) var(--ease-out),
+    border-color var(--dur) var(--ease-out),color var(--dur) var(--ease-out),
+    transform var(--dur) var(--ease-out),opacity var(--dur) var(--ease-out)}
+/* 常用操作不跳動，hover只變色與邊框，位移留給首頁入口與素材卡 */
+.panel button:hover:not(:disabled),.transport button:hover:not(:disabled),
+.cue-row:hover,.editor-rail button:hover,.preview-wrap:hover,
+.wizard-card:hover,.wizard-card:hover .wizard-preview{transform:none}
+@media(hover:none){
+  .entry-btn:hover,.media-card:hover,.ai-assistant>summary:hover,
+  .wizard-primary:hover:not(:disabled),.preview-import:hover{transform:none}
+}
+/* 進場快一點、距離短一點，不讓人等動畫 */
+.reveal{transform:translateY(14px);
+  transition:opacity var(--dur-slow) var(--ease-out),transform var(--dur-slow) var(--ease-out)}
+.wizard-steps .wizard-card:nth-child(2){transition-delay:40ms}
+.wizard-steps .wizard-card:nth-child(3){transition-delay:80ms}
+@keyframes panel-in{from{opacity:0;transform:translateX(6px)}to{opacity:1;transform:none}}
+@keyframes media-in{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+.editor.panel-switch .panel-right,.editor.panel-switch .panel-left{animation-duration:var(--dur-slow)}
+.fold[open] .fold-body,.step-details[open] .panel-body{animation-duration:var(--dur)}
+/* 空狀態不要一直掃光浮動，剪輯室是工作台不是展示牆 */
+.preview-empty:after{display:none}
+.preview-empty-logo{animation:none}
+.demo-cut{animation:none}
+.panel-center{background:#101016}
+.wizard:before{background:radial-gradient(720px 420px at 82% 4%,rgba(255,210,31,.1),transparent 62%),
+  linear-gradient(180deg,#0d0d10,#08080a 52%,#0d0d10)}
+/* 觸控目標，逐句動作鈕至少32px高，列高只多一點點 */
+.cue-actions button{min-height:32px;padding:5px 9px}
+.gap-row button{min-height:28px}
+.language-switch button{min-height:38px}
+.panel-left,.panel-right,.cue-list,.ai-assistant-log{overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:#3d3d4c transparent}
+.panel-left::-webkit-scrollbar,.panel-right::-webkit-scrollbar,.cue-list::-webkit-scrollbar{width:8px}
+.panel-left::-webkit-scrollbar-thumb,.panel-right::-webkit-scrollbar-thumb,
+.cue-list::-webkit-scrollbar-thumb{background:#3d3d4c;border-radius:4px}
+button:disabled{cursor:not-allowed}
+@media(prefers-reduced-motion:reduce){
+  *,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important;scroll-behavior:auto!important}
+  .reveal{opacity:1;transform:none}
+  .playing-title .playing-highlight{background-position:0 0}
+}

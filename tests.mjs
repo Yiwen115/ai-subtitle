@@ -19,6 +19,7 @@ import {
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, powerDirectorMcpGuide, powerDirectorMcpInstructionFile, ASSISTANT_TOPICS, normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
+  searchCommandPalette, normalizeTacks, addTack, removeTack, batchChangeSummary, serializeProject, projectFileDownload, parseProjectFile, COMMAND_PALETTE_COMMANDS,
   setReferenceModel, referenceTranslationMemoryLookup, referenceCorrectionSuggestions, editingStyleProfile, editingStyleSummary, applyEditingStyle, editingStyleSkillMarkdown, shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
 } from './lib.js';
 
@@ -1069,8 +1070,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1655'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1655"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-2000'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-2000"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1493,7 +1494,7 @@ check('參考模型斷句詞庫修正翻譯記憶與三語對齊', () => {
   assert.equal(naturalSegmentCues(aligned, []).length, 2, '對齊句不合併重切');
   assert.ok(wrapChineseText(aligned[0].text).split('\n').every((l) => [...l].length <= 15), '長句匯出逐行15字');
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes("fetch('reference-model.json?v=20261231-1655')"), '網站載入模型');
+  assert.ok(app.includes("fetch('reference-model.json?v=20261231-2000')"), '網站載入模型');
   assert.ok(app.includes('preserveAligned'), '對照軌存在時保留對齊');
 });
 
@@ -1626,12 +1627,116 @@ check('設計品味定版，焦點看得見、微互動快、減少動態全停'
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   for (const needle of ['--ease-out:cubic-bezier(.23,1,.32,1)', '--dur-fast:120ms',
     ':focus-visible{outline:none;box-shadow:var(--focus-ring)}',
-    'button:active:not(:disabled)', 'transform:scale(.97)',
+    'button:active:not(:disabled)', 'transform:scale(.98)',
     '@media(hover:none)', '.cue-actions button{min-height:32px',
     'font-family:var(--mono)', '::selection{background:#ffd21f',
     'animation-iteration-count:1!important', '.preview-empty:after{display:none}']) {
     assert.ok(css.includes(needle), `設計層要有${needle}`);
   }
   assert.ok(html.includes('name="theme-color"'), '主題色');
-  assert.ok(html.includes('styles.css?v=20261231-1655'), '快取版本1655');
+  assert.ok(html.includes('styles.css?v=20261231-2000'), '快取版本2000');
+});
+
+check('指令面板搜尋指令、字幕與註記', () => {
+  const cues = [
+    { id: 'a', start: 10, end: 14, text: '水下文化資產的價值', translations: { en: 'Underwater cultural heritage' } },
+    { id: 'b', start: 334, end: 338, text: '接下來看博卡喇號' },
+  ];
+  const tacks = [{ id: 't1', time: 334, text: '這裡是下集開頭' }];
+  assert.ok(COMMAND_PALETTE_COMMANDS.length >= 15);
+  assert.ok(searchCommandPalette('', cues, tacks).every((x) => x.kind === 'command'), '空搜尋只列指令');
+  assert.ok(searchCommandPalette('斷句', cues, tacks).some((x) => x.id === 'natural'));
+  assert.ok(searchCommandPalette('專案', cues, tacks).some((x) => x.id === 'export-project'));
+  const cueHit = searchCommandPalette('博卡喇', cues, tacks).find((x) => x.kind === 'cue');
+  assert.equal(cueHit.start, 334);
+  assert.ok(cueHit.hint.includes('05:34'));
+  assert.ok(searchCommandPalette('下集開頭', cues, tacks).some((x) => x.kind === 'tack'));
+  assert.equal(searchCommandPalette('完全找不到的詞xyz', cues, tacks).length, 0);
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const needle of ['openCommandPalette()', "event.key.toLowerCase() === 'k'", 'ArrowDown', 'choosePaletteItem(paletteItems[paletteActive])']) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+  for (const needle of ['id="btn-command-palette"', 'id="command-palette"', 'id="command-palette-input"']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+});
+
+check('時間註記Tacks增刪、排序、繁體與預設目前句', () => {
+  let result = addTack([], { time: 334.25, text: '', cueText: '接下來看博卡喇號。' });
+  assert.equal(result.tack.text, '接下來看博卡喇號');
+  assert.equal(result.tack.time, 334.25);
+  result = addTack(result.tacks, { time: 10, text: '這裡检查專有名詞' });
+  assert.deepEqual(result.tacks.map((t) => t.time), [10, 334.25], '照時間排序');
+  assert.ok(result.tacks[0].text.includes('檢查'), '註記強制繁體');
+  assert.ok(!result.tacks.some((t) => t.text.includes('。')), '註記不用句號');
+  assert.equal(addTack(result.tacks, { time: 1, text: '', cueText: '' }).tack, null, '沒文字不新增');
+  const removed = removeTack(result.tacks, result.tacks[0].id);
+  assert.equal(removed.length, 1);
+  assert.deepEqual(normalizeTacks([{ time: 'x', text: '壞' }, null, { time: 5, text: '好' }]).map((t) => t.time), [5]);
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const needle of ["localStorage.setItem('ai-subtitle:tacks'", 'renderTacks()', '時間註記Tacks']) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+  for (const needle of ['id="tack-text"', 'id="btn-add-tack"', 'id="tack-list"']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+});
+
+check('專案檔JSON序列化、還原與錯誤格式不壞資料', () => {
+  const input = {
+    fileName: '2-2.mp4',
+    cues: [{ id: 'a', start: 13.279, end: 17, text: '水下文化資產的價值。', translations: { en: 'Value', th: 'คุณค่า' }, translationStatus: { en: 'done' } }],
+    originalCues: [{ id: 'o', start: 13.279, end: 17, text: '原稿' }],
+    tacks: [{ id: 't1', time: 334, text: '下集從這裡開始' }],
+    subtitleStyle: { preset: 'yellow', size: 34, position: 'bottom', color: 'yellow', noPunctuation: true },
+    exportMode: 'separate', cut: 334,
+    intro: { enabled: true, title: '水下文化資產', subtitle: '上集', outro: '謝謝觀看', brand: 'AI字幕' },
+    rules: { glossary: '水下文化資產', deleteWords: '嗯\n好', replaceRules: '考骨→考古' },
+    exportedAt: '2026-12-31T12:00:00.000Z',
+  };
+  const file = projectFileDownload(input);
+  assert.equal(file.filename, '2-2-專案.json');
+  assert.ok(!file.text.includes('。'), '專案檔中文不用句號');
+  const parsed = parseProjectFile(file.text);
+  assert.equal(parsed.ok, true, parsed.error);
+  assert.equal(parsed.project.cues[0].translations.en, 'Value');
+  assert.equal(parsed.project.cues[0].translations.th, 'คุณค่า');
+  assert.equal(parsed.project.tacks[0].time, 334);
+  assert.equal(parsed.project.exportMode, 'separate');
+  assert.equal(parsed.project.cut, 334);
+  assert.equal(parsed.project.subtitleStyle.preset, 'yellow');
+  assert.equal(serializeProject(input).format, 'ai-subtitle-project');
+  for (const bad of ['不是json', '{"format":"別的","version":1,"cues":[]}',
+    '{"format":"ai-subtitle-project","version":99,"cues":[]}',
+    '{"format":"ai-subtitle-project","version":1}',
+    '{"format":"ai-subtitle-project","version":1,"cues":[{"start":"x","end":2,"text":"壞"}]}',
+    '{"format":"ai-subtitle-project","version":1,"cues":[],"tacks":{}}']) {
+    const result = parseProjectFile(bad);
+    assert.equal(result.ok, false, bad);
+    assert.ok(result.error.includes('現有字幕沒有被動到'), result.error);
+  }
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const needle of ['projectFileDownload(currentProjectInput())', 'parseProjectFile(await file.text())', "pushUndo('匯入專案檔')"]) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+  for (const needle of ['id="btn-export-project"', 'id="project-input"', '專案檔']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+});
+
+check('批次變更清單與OvO共享UI/UX數值', () => {
+  const summary = batchChangeSummary({ label: '去贅詞完成', afterCount: 120, changedCount: 8, deletedCount: 11, replacedCount: 2 });
+  for (const needle of ['共120句', '改8句', '刪贅詞11個', '替換2處', '可按復原還原']) {
+    assert.ok(summary.includes(needle), summary);
+  }
+  assert.ok(batchChangeSummary({ label: '自然斷句完成', beforeCount: 100, afterCount: 140 }).includes('100句變140句'));
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  for (const needle of ['min-height:56px', 'max-width:1200px', 'padding-left:32px', 'padding-left:16px',
+    'clamp(56px,6vw,72px)', 'clamp(36px,11vw,44px)', 'transform:scale(.98)',
+    'outline:2px solid #ffd21f', '.command-palette-item.active', '.tack-time']) {
+    assert.ok(css.includes(needle), `css要有${needle}`);
+  }
 });

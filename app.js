@@ -18,11 +18,12 @@ import {
   normalizeExportMode, exportModePlan, exportSummary, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, setReferenceModel, powerDirectorMcpGuide, powerDirectorMcpInstructionFile,
   editingStyleProfile, editingStyleSummary, applyEditingStyle, editingStyleSkillMarkdown,
-} from './lib.js?v=20261231-1655';
+  searchCommandPalette, normalizeTacks, addTack, removeTack, batchChangeSummary, projectFileDownload, parseProjectFile,
+} from './lib.js?v=20261231-2000';
 
 const $ = (id) => document.getElementById(id);
 // 輕量參考模型：邊界機率、詞庫、修正、翻譯記憶，載不到就用內建規則
-fetch('reference-model.json?v=20261231-1655').then((r) => r.ok ? r.json() : null)
+fetch('reference-model.json?v=20261231-2000').then((r) => r.ok ? r.json() : null)
   .then((model) => { if (model) { setReferenceModel(model); renderStyleCard(); } }).catch(() => {});
 const els = {
   fileInput: $('file-input'), fileQueue: $('file-queue'), fileInfo: $('file-info'),
@@ -60,6 +61,10 @@ const els = {
   assetClip: $('asset-clip-input'), assetList: $('asset-list'),
   previewEmpty: $('preview-empty'), mediaBinCount: $('media-bin-count'), timelineNote: $('timeline-note'),
   styleCard: $('style-card'), btnApplyStyle: $('btn-apply-style'), btnDownloadSkill: $('btn-download-skill'), styleStatus: $('style-status'),
+  btnCommandPalette: $('btn-command-palette'), commandPalette: $('command-palette'),
+  commandPaletteInput: $('command-palette-input'), commandPaletteList: $('command-palette-list'),
+  tackText: $('tack-text'), btnAddTack: $('btn-add-tack'), tackList: $('tack-list'), tackStatus: $('tack-status'),
+  btnExportProject: $('btn-export-project'), projectInput: $('project-input'), projectStatus: $('project-status'),
 };
 
 const state = {
@@ -80,6 +85,7 @@ const state = {
   assets: { image: null, imageName: '', musicFile: null, musicUrl: null, clips: [] },
   introImage: null, introImageSource: '', transcriptView: false,
   exportMode: (() => { try { return normalizeExportMode(localStorage.getItem('ai-subtitle:export-mode')); } catch { return 'together'; } })(),
+  tacks: (() => { try { return normalizeTacks(JSON.parse(localStorage.getItem('ai-subtitle:tacks') || '[]')); } catch { return []; } })(),
 };
 
 // ---------- 步驟導覽與區塊展開 ----------
@@ -1222,6 +1228,15 @@ function drawWaveform() {
       ctx.fillText(`推薦切點 ${formatClock(rec.cut)}`, Math.min(width - 92, rx + 5), 32);
     }
   }
+  // 時間註記Tacks：尺規下小釘，點清單跳播，拖字幕塊不受影響
+  for (const tack of state.tacks || []) {
+    const tx = xOf(tack.time);
+    if (tx < 0 || tx > width) continue;
+    ctx.strokeStyle = '#ffd21f'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(tx, 18); ctx.lineTo(tx, 30); ctx.stroke();
+    ctx.fillStyle = '#ffd21f';
+    ctx.beginPath(); ctx.arc(tx, 15, 3.5, 0, Math.PI * 2); ctx.fill();
+  }
   // 播放頭
   const px = emptyTimeline && !matchMedia('(prefers-reduced-motion: reduce)').matches
     ? (performance.now() / 4200 % 1) * width : xOf(els.video.currentTime || 0);
@@ -1820,7 +1835,7 @@ $('btn-natural').addEventListener('click', () => {
   const beforeCount = state.cues.length;
   pushUndo('自然斷句');
   state.cues = naturalSegmentCues(state.cues, glossary(), { force: true });
-  setCueStatus(`自然斷句，${beforeCount}句變${state.cues.length}句，約10字一句、最多15字，可按復原`);
+  setCueStatus(batchChangeSummary({ label: '自然斷句完成，約10字一句、最多15字', beforeCount, afterCount: state.cues.length }));
   state.issues = [
     ...detectIssues(state.cues, glossary()),
     ...translationCheckIssues(state.cues, translationTargets(), glossaryEntries()),
@@ -2398,6 +2413,13 @@ $('btn-add-cue').addEventListener('click', () => {
 document.addEventListener('keydown', (event) => {
   const target = event.target;
   const typing = target?.closest?.('input,textarea,select,[contenteditable="true"]');
+  // Ctrl+K指令面板，打字中不誤觸，面板開啟時由面板輸入框處理上下與Enter
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    if (paletteOpen) { event.preventDefault(); closeCommandPalette(); return; }
+    if (typing) return;
+    event.preventDefault(); openCommandPalette(); return;
+  }
+  if (paletteOpen && event.key === 'Escape') { event.preventDefault(); closeCommandPalette(); return; }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !typing) {
     event.preventDefault(); els.btnUndo.click(); return;
   }
@@ -2534,7 +2556,7 @@ function applyFillerPlan(plan, statusEl) {
     return merged;
   });
   refreshTranslationIssues();
-  const msg = `已刪${plan.deletedCount}個贅詞${plan.replacedCount ? `、替換${plan.replacedCount}處` : ''}，改${plan.sentenceCount}句，好多好像沒刪，可按復原`;
+  const msg = batchChangeSummary({ label: '去贅詞完成，好多好像沒刪', afterCount: state.cues.length, changedCount: plan.sentenceCount, deletedCount: plan.deletedCount, replacedCount: plan.replacedCount });
   if (statusEl) statusEl.innerHTML = `<p class="note">${msg}</p>`;
   setCueStatus(msg);
   state.fillerPlan = null;
@@ -3243,6 +3265,7 @@ els.btnCancelVideo.addEventListener('click', () => { state.cancelVideoExport = t
 
 function renderAll() {
   renderStyleCard();
+  renderTacks();
   renderParts();
   renderCues();
   renderIssues();
@@ -3769,3 +3792,260 @@ bindSplitter('splitter-v', 'v');
 bindSplitter('splitter-h', 'h');
 $('btn-reset-layout')?.addEventListener('click', resetLayout);
 applyLayout();
+
+// ---------- 指令面板、時間註記、專案檔（借WeftCut、Concat、Orkas-VideoStudio概念） ----------
+let paletteOpen = false;
+let paletteItems = [];
+let paletteActive = 0;
+function seekToTime(time, play = true) {
+  if (els.video.src) {
+    els.video.currentTime = Math.max(0, Number(time) || 0);
+    if (play) els.video.play().catch(() => {});
+  }
+  drawWaveform();
+}
+function saveTacks() {
+  try { localStorage.setItem('ai-subtitle:tacks', JSON.stringify(state.tacks)); } catch {}
+}
+function renderTacks() {
+  if (!els.tackList) return;
+  els.tackList.innerHTML = '';
+  if (!state.tacks.length) {
+    const p = document.createElement('p');
+    p.className = 'note';
+    p.textContent = '還沒有註記，播到要提醒的地方按加註記';
+    els.tackList.appendChild(p);
+    return;
+  }
+  for (const tack of state.tacks) {
+    const row = document.createElement('div');
+    row.className = 'tack-row';
+    const jump = document.createElement('button');
+    jump.type = 'button'; jump.className = 'tack-jump';
+    const time = document.createElement('span');
+    time.className = 'tack-time'; time.textContent = formatClock(tack.time);
+    const label = document.createElement('span');
+    label.textContent = tack.text;
+    jump.append(time, label);
+    jump.addEventListener('click', () => seekToTime(tack.time));
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'tack-delete'; del.textContent = '刪除';
+    del.setAttribute('aria-label', `刪除註記${tack.text}`);
+    del.addEventListener('click', () => {
+      state.tacks = removeTack(state.tacks, tack.id);
+      saveTacks(); renderTacks(); drawWaveform();
+      if (els.tackStatus) els.tackStatus.textContent = `註記已刪除，還剩${state.tacks.length}個`;
+    });
+    row.append(jump, del);
+    els.tackList.appendChild(row);
+  }
+}
+function addTackAtCurrent() {
+  const cue = currentCue();
+  const result = addTack(state.tacks, {
+    time: els.video.currentTime || cue?.start || 0,
+    text: els.tackText?.value || '',
+    cueText: cue?.text || '',
+  });
+  if (!result.tack) {
+    if (els.tackStatus) els.tackStatus.textContent = '先打註記文字，或播到有字幕的地方再加';
+    els.tackText?.focus();
+    return null;
+  }
+  state.tacks = result.tacks;
+  saveTacks(); renderTacks(); drawWaveform();
+  if (els.tackText) els.tackText.value = '';
+  if (els.tackStatus) els.tackStatus.textContent = `已在${formatClock(result.tack.time)}加註記，共${state.tacks.length}個，點註記可跳播`;
+  return result.tack;
+}
+els.btnAddTack?.addEventListener('click', addTackAtCurrent);
+els.tackText?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); addTackAtCurrent(); }
+});
+function openTackEditor() {
+  openEditorTab('proof');
+  const timeline = document.querySelector('.workspace-timeline');
+  if (timeline) timeline.open = true;
+  const cue = currentCue();
+  if (els.tackText && !els.tackText.value && cue?.text) els.tackText.value = cue.text;
+  els.tackText?.focus();
+  els.tackText?.select();
+  drawWaveform();
+}
+function currentProjectInput() {
+  const rec = currentRecommendation();
+  const cut = els.alignedCut?.value ? parseClock(els.alignedCut.value) : rec?.cut;
+  return {
+    fileName: state.currentFile?.name || state.importedName || '字幕',
+    cues: state.cues, originalCues: state.originalCues, tacks: state.tacks,
+    subtitleStyle: {
+      preset: els.subPreset?.value, size: Number(els.subSize?.value),
+      position: els.subPosition?.value, color: els.subColor?.value,
+      noPunctuation: els.subNoPunct?.checked,
+    },
+    exportMode: state.exportMode, cut,
+    intro: {
+      enabled: els.introEnabled?.checked !== false,
+      title: els.introTitle?.value || '', subtitle: els.introSubtitle?.value || '',
+      outro: els.outroText?.value || '', brand: els.brandName?.value || 'AI字幕',
+    },
+    rules: {
+      glossary: els.glossary.value, deleteWords: els.deleteWords.value,
+      replaceRules: els.replaceRules.value,
+    },
+  };
+}
+function exportProjectFile() {
+  const file = projectFileDownload(currentProjectInput());
+  download(new Blob([file.text], { type: 'application/json;charset=utf-8' }), file.filename);
+  const msg = `專案檔已下載，${file.project.cues.length}句字幕、${file.project.tacks.length}個註記，可交給AI接手`;
+  if (els.projectStatus) els.projectStatus.textContent = msg;
+  setCueStatus(msg);
+  return file;
+}
+async function importProjectFile(file) {
+  if (!file) return;
+  const parsed = parseProjectFile(await file.text());
+  if (!parsed.ok) {
+    if (els.projectStatus) els.projectStatus.textContent = parsed.error;
+    setCueStatus(parsed.error);
+    return;
+  }
+  const project = parsed.project;
+  pushUndo('匯入專案檔');
+  state.cues = project.cues;
+  state.originalCues = project.originalCues;
+  state.tacks = project.tacks;
+  saveTacks();
+  if (project.subtitleStyle.preset && els.subPreset) els.subPreset.value = project.subtitleStyle.preset;
+  if (els.subSize) els.subSize.value = project.subtitleStyle.size;
+  if (els.subPosition) els.subPosition.value = project.subtitleStyle.position;
+  if (els.subColor) els.subColor.value = project.subtitleStyle.color;
+  if (els.subNoPunct) els.subNoPunct.checked = project.subtitleStyle.noPunctuation;
+  setExportMode(project.exportMode);
+  if (project.cut && els.alignedCut) els.alignedCut.value = formatClock(project.cut);
+  if (els.introEnabled) els.introEnabled.checked = project.intro.enabled;
+  if (els.introTitle) els.introTitle.value = project.intro.title;
+  if (els.introSubtitle) els.introSubtitle.value = project.intro.subtitle;
+  if (els.outroText) els.outroText.value = project.intro.outro;
+  if (els.brandName) els.brandName.value = project.intro.brand;
+  if (project.rules.glossary) els.glossary.value = project.rules.glossary;
+  if (project.rules.deleteWords) els.deleteWords.value = project.rules.deleteWords;
+  if (project.rules.replaceRules) els.replaceRules.value = project.rules.replaceRules;
+  state.importedName = project.fileName;
+  refreshTranslationIssues();
+  openEditorTab('proof');
+  renderAll(); applyOverlayStyle(); drawWaveform(); autosave(); syncWizard();
+  const msg = `專案檔已還原，${project.cues.length}句字幕、${project.tacks.length}個註記，可按復原回到匯入前`;
+  if (els.projectStatus) els.projectStatus.textContent = msg;
+  setCueStatus(msg);
+}
+els.btnExportProject?.addEventListener('click', exportProjectFile);
+els.projectInput?.addEventListener('change', () => {
+  importProjectFile(els.projectInput.files?.[0]);
+  els.projectInput.value = '';
+});
+function runPaletteCommand(id) {
+  const clickReady = (el, tab, missing) => {
+    openEditorTab(tab);
+    if (el && !el.disabled) el.click();
+    else setCueStatus(missing);
+  };
+  if (id === 'complete-film') {
+    if (els.btnAuto && !els.btnAuto.disabled) els.btnAuto.click();
+    else { openEditorTab('material'); setCueStatus('先放影片或字幕，才能完成一部片'); }
+  } else if (id === 'natural') clickReady($('btn-natural'), 'proof', '先放字幕或產生字幕，才能自然斷句');
+  else if (id === 'filler') clickReady(els.btnFillerOneClick, 'proof', '沒有可刪的贅詞，或還沒有字幕');
+  else if (id === 'issues') clickReady($('btn-detect-issues'), 'review', '先放字幕，再產生確認清單');
+  else if (id === 'chapters') clickReady($('btn-chapters'), 'review', '先放字幕，再產生章節');
+  else if (id === 'summary') clickReady(els.btnSummary, 'review', '先放字幕，再產生摘要');
+  else if (id === 'apply-style') { openEditorTab('material'); applyStyleProfile(); }
+  else if (id === 'download-skill') downloadStyleSkill();
+  else if (id === 'export-srt') clickReady($('btn-export-srt'), 'export', '還沒有字幕可下載，先放字幕或產生字幕');
+  else if (id === 'export-tab') openEditorTab('export');
+  else if (id === 'ai-intro') clickReady(els.btnAiIntro, 'material', '片頭區在素材裡，點AI產生片頭片尾就好');
+  else if (id === 'preview-intro') clickReady(els.btnPreviewIntro, 'material', '片頭區在素材裡，點預覽就好');
+  else if (id === 'thumbnail') clickReady(els.btnThumbnail, 'material', '封面按鈕在素材的片頭片尾區');
+  else if (id === 'add-tack') openTackEditor();
+  else if (id === 'export-project') { openEditorTab('export'); exportProjectFile(); }
+  else if (id === 'import-project') { openEditorTab('export'); els.projectInput?.click(); }
+  else if (id === 'translate') clickReady(els.btnTranslate, 'material', '先放中文SRT或產生中文字幕，再勾中英或中泰');
+  else if (id === 'ai-edit') { openEditorTab('material'); renderAiPlan(); }
+  else if (id === 'undo') els.btnUndo?.click();
+}
+function renderCommandPalette() {
+  if (!els.commandPaletteList) return;
+  paletteItems = searchCommandPalette(els.commandPaletteInput?.value || '', state.cues, state.tacks);
+  paletteActive = Math.min(paletteActive, Math.max(0, paletteItems.length - 1));
+  els.commandPaletteList.innerHTML = '';
+  if (!paletteItems.length) {
+    const p = document.createElement('p');
+    p.className = 'note command-palette-empty';
+    p.textContent = '找不到，換個字試試，或搜字幕裡的詞';
+    els.commandPaletteList.appendChild(p);
+    return;
+  }
+  paletteItems.forEach((item, i) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `command-palette-item${i === paletteActive ? ' active' : ''}`;
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', String(i === paletteActive));
+    const label = document.createElement('strong');
+    label.textContent = item.label;
+    const hint = document.createElement('span');
+    hint.textContent = item.hint;
+    btn.append(label, hint);
+    btn.addEventListener('mouseenter', () => { paletteActive = i; renderCommandPalette(); });
+    btn.addEventListener('click', () => choosePaletteItem(item));
+    els.commandPaletteList.appendChild(btn);
+  });
+  els.commandPaletteList.children[paletteActive]?.scrollIntoView({ block: 'nearest' });
+}
+function choosePaletteItem(item) {
+  if (!item) return;
+  closeCommandPalette();
+  if (item.kind === 'cue') {
+    openEditorTab('proof');
+    seekToTime(item.start);
+    focusCueTextarea(item.index, null, false);
+  } else if (item.kind === 'tack') {
+    openEditorTab('proof');
+    const timeline = document.querySelector('.workspace-timeline');
+    if (timeline) timeline.open = true;
+    seekToTime(item.start);
+  } else runPaletteCommand(item.id);
+}
+function openCommandPalette() {
+  if (!els.commandPalette) return;
+  paletteOpen = true;
+  paletteActive = 0;
+  els.commandPalette.hidden = false;
+  if (els.commandPaletteInput) els.commandPaletteInput.value = '';
+  renderCommandPalette();
+  els.commandPaletteInput?.focus();
+}
+function closeCommandPalette() {
+  paletteOpen = false;
+  if (els.commandPalette) els.commandPalette.hidden = true;
+}
+els.btnCommandPalette?.addEventListener('click', openCommandPalette);
+els.commandPalette?.addEventListener('click', (event) => {
+  if (event.target === els.commandPalette) closeCommandPalette();
+});
+els.commandPaletteInput?.addEventListener('input', () => { paletteActive = 0; renderCommandPalette(); });
+els.commandPaletteInput?.addEventListener('keydown', (event) => {
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    if (!paletteItems.length) return;
+    paletteActive = (paletteActive + (event.key === 'ArrowDown' ? 1 : -1) + paletteItems.length) % paletteItems.length;
+    renderCommandPalette();
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    choosePaletteItem(paletteItems[paletteActive]);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    closeCommandPalette();
+  }
+});
+renderTacks();

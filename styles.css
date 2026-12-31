@@ -1096,3 +1096,64 @@ button:disabled{cursor:not-allowed}
   .reveal{opacity:1;transform:none}
   .playing-title .playing-highlight{background-position:0 0}
 }
+
+/* 指令面板、時間註記：字幕黃只用在選中與時間釘，其餘黑白灰 */
+#btn-command-palette{min-height:44px}
+.command-palette{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.62);
+  display:flex;align-items:flex-start;justify-content:center;padding:72px 16px 16px}
+.command-palette[hidden]{display:none}
+.command-palette-box{width:min(640px,100%);background:#17171d;border:1px solid #34343e;
+  border-radius:12px;padding:16px;box-shadow:0 24px 64px rgba(0,0,0,.5)}
+.command-palette-box input{width:100%;min-height:48px;font-size:16px;margin:0}
+.command-palette-list{display:grid;gap:4px;margin-top:12px;max-height:min(52vh,480px);overflow:auto}
+.command-palette-item{display:flex;justify-content:space-between;gap:16px;width:100%;
+  min-height:48px;padding:10px 12px;text-align:left;background:transparent;border:1px solid transparent}
+.command-palette-item strong{color:#f5f5f2;font-weight:750;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.command-palette-item span{color:#aeb0ba;font-size:13px;text-align:right;flex:none}
+.command-palette-item.active{background:#26262e;border-color:#ffd21f}
+.command-palette-item.active strong{color:#ffd21f}
+.command-palette-hint{margin:12px 0 0}
+.command-palette-empty{padding:16px 8px}
+.tack-bar{display:flex;gap:8px;align-items:center;padding:8px 12px 0;flex-wrap:wrap}
+.tack-bar .field-label{margin:0}
+.tack-bar input{flex:1;min-width:200px;min-height:44px;margin:0}
+.tack-bar button{min-height:44px;flex:none}
+.tack-list{display:flex;gap:8px;flex-wrap:wrap;padding:8px 12px 0;max-height:88px;overflow:auto}
+.tack-list .note{margin:0}
+.tack-row{display:inline-flex;align-items:stretch;border:1px solid #34343e;border-radius:8px;overflow:hidden}
+.tack-jump{display:inline-flex;gap:8px;align-items:center;min-height:44px;padding:8px 12px;
+  background:#1e1e26;border:0;border-radius:0;color:#f5f5f2}
+.tack-time{font-family:var(--mono);font-size:13px;color:#ffd21f;font-variant-numeric:tabular-nums}
+.tack-delete{min-height:44px;padding:8px 10px;background:transparent;border:0;border-left:1px solid #34343e;
+  border-radius:0;color:#aeb0ba}
+#tack-status{padding:4px 12px 8px;margin:0}
+
+/* OvO共享UI/UX做法，學自OvO共享UI/UX做法，只套與現有設計不衝突的數值
+   頂欄56、內容寬1200、留白桌面32手機16、大標56到72手機36到44、內文16行高1.6
+   時間碼13等寬、按鈕44到48、字幕黃只用高亮播放頭選中主按鈕、對比至少4.5
+   hover0.15秒、按下縮0.98、focus2px、動畫150到250毫秒、減少動態關閉 */
+.topbar,body.wizard-mode .topbar,body:not(.wizard-mode) .topbar{min-height:56px}
+.wizard{max-width:1200px;padding-left:32px;padding-right:32px;font-size:16px;line-height:1.6}
+.playing-title{font-size:clamp(56px,6vw,72px)}
+button,.wizard-primary,.preview-import{min-height:44px}
+button:active:not(:disabled),.wizard-primary:active:not(:disabled),
+.preview-import:active,.entry-btn:active{transform:scale(.98)}
+button,.wizard-primary,.preview-import,.entry-btn,.command-palette-item,.tack-jump{
+  transition:background-color .15s var(--ease-out),border-color .15s var(--ease-out),
+    color .15s var(--ease-out),transform .15s var(--ease-out)}
+:focus-visible{outline:2px solid #ffd21f;outline-offset:2px}
+.cue-times input,#wave-time,.tack-time{font-size:13px}
+@media(max-width:900px){
+  .wizard{padding-left:16px;padding-right:16px}
+  .playing-title{font-size:clamp(36px,11vw,44px)}
+  .command-palette{padding:16px}
+  .tack-bar input{min-width:0}
+  /* 手機單欄、點擊至少44、匯出固定在頂欄不藏捲動底下，時間軸可橫滑看註記 */
+  .top-actions{flex:none}
+  .top-actions button{min-height:44px;padding:8px 12px}
+  .tack-list{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .tack-row{flex:none}
+}
+@media(prefers-reduced-motion:reduce){
+  .command-palette-item,.tack-jump{transition:none}
+}

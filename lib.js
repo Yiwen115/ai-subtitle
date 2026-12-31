@@ -3104,12 +3104,13 @@ export function applyEditingStyle(cues, glossary = [], rules = DEFAULT_USER_RULE
     afterCount: next.length,
     deletedCount: plan.deletedCount,
     replacedCount: plan.replacedCount,
+    changedCount: plan.sentenceCount,
     alignedPreserved: aligned,
     avgChars: stats.avgChars,
     over15Count: stats.over15Count,
     summary: aligned
-      ? `已套用剪輯風格，保留中英泰對齊不重切，刪贅詞${plan.deletedCount}個，改中文的句子已標待重翻`
-      : `已套用剪輯風格，${before.length}句變${next.length}句，平均${stats.avgChars}字，刪贅詞${plan.deletedCount}個，可按復原`,
+      ? `已套用剪輯風格，保留中英泰對齊不重切，共${next.length}句，改${plan.sentenceCount}句，刪贅詞${plan.deletedCount}個，改中文的句子已標待重翻，可按復原還原`
+      : `已套用剪輯風格，${before.length}句變${next.length}句，平均${stats.avgChars}字，改${plan.sentenceCount}句，刪贅詞${plan.deletedCount}個，可按復原還原`,
   };
 }
 export function editingStyleSkillMarkdown(profileOrModel = null, options = {}) {
@@ -3447,4 +3448,202 @@ export function assistantReply(question, cues, duration = 0, context = {}) {
   }
   return reply('這句我先用雲端幫妳想想，網站功能我都懂，妳也可以換個說法，例如片頭怎麼加、翻譯怎麼做、威力導演怎麼接', 'unknown', 'unknown',
     [{ id: 'ask-how', label: '怎麼操作' }, { id: 'ask-cut', label: '切哪裡好' }, { id: 'ask-status', label: '現在怎麼了' }], { needsCloud: true });
+}
+
+// ---------- 指令面板、時間註記、專案檔（借WeftCut、Concat、Orkas-VideoStudio概念，未複製程式碼） ----------
+// WeftCut（MIT）的Ctrl+K搜指令與字幕、Tacks把註記釘在時間上，
+// Concat（AGPL-3.0）改逐字稿就改影片與agent操作，Orkas-VideoStudio（MIT）專案留本機檔案，
+// 本站只借操作概念，全部自己實作，不複製任何專案程式碼或素材
+export const COMMAND_PALETTE_COMMANDS = [
+  { id: 'complete-film', label: '完成一部片', hint: '辨識、斷句、剪片、燒字幕、驗收下載', keywords: '完成 匯出 剪片 影片 下載 complete export' },
+  { id: 'natural', label: '自然斷句', hint: '約10字一句、最多15字，可復原', keywords: '斷句 切句 分句 natural segment' },
+  { id: 'filler', label: '一鍵去贅詞', hint: '只刪單獨出現的嗯啊好，可復原', keywords: '贅詞 刪除 嗯 啊 好 filler' },
+  { id: 'issues', label: '產生確認清單', hint: '專有名詞、口誤、空檔集中確認', keywords: '確認 清單 口誤 專有名詞 issues review' },
+  { id: 'chapters', label: '產生章節', hint: '依主題交界分章節', keywords: '章節 時間戳 chapters' },
+  { id: 'summary', label: '產生摘要', hint: '只抽逐字稿原句整理', keywords: '摘要 重點 summary' },
+  { id: 'apply-style', label: '套用剪輯風格', hint: '照參考字幕節奏斷句去贅詞，可復原', keywords: '風格 套用 style skill' },
+  { id: 'download-skill', label: '下載剪輯風格Skill', hint: '帶去給其他AI照這個風格剪', keywords: 'skill 風格 下載 ai' },
+  { id: 'export-srt', label: '下載中文SRT', hint: 'UTF-8 with BOM，威力導演可匯入', keywords: 'srt 字幕 下載 匯出 威力導演' },
+  { id: 'export-tab', label: '去匯出', hint: '一起模式或分開模式、其他格式與樣式', keywords: '匯出 模式 分開 一起 export' },
+  { id: 'ai-intro', label: 'AI產生片頭片尾', hint: '用檔名與逐字稿想標題', keywords: '片頭 片尾 標題 intro outro' },
+  { id: 'preview-intro', label: '預覽片頭', hint: '全屏片頭動畫預覽', keywords: '片頭 預覽 intro preview' },
+  { id: 'thumbnail', label: '下載封面', hint: '1280×720 PNG', keywords: '封面 圖片 thumbnail cover' },
+  { id: 'add-tack', label: '在目前時間加註記', hint: '把提醒釘在這一段時間上', keywords: '註記 標記 tack note 提醒' },
+  { id: 'export-project', label: '匯出專案檔JSON', hint: '字幕、註記、樣式與切點打包，可給AI接手', keywords: '專案 json 備份 agent 匯出 project' },
+  { id: 'import-project', label: '匯入專案檔JSON', hint: '還原字幕與註記，格式錯誤不會動現有資料', keywords: '專案 json 還原 匯入 project import' },
+  { id: 'translate', label: '產生翻譯', hint: '中英或中泰逐句翻譯', keywords: '翻譯 英文 泰文 translate' },
+  { id: 'ai-edit', label: 'AI剪片計畫', hint: '先看切點與剪停頓計畫再匯出', keywords: 'ai剪片 切點 停頓 上下集' },
+  { id: 'undo', label: '復原上一步', hint: '批次修改後可還原', keywords: '復原 還原 undo' },
+];
+
+function paletteNorm(text) {
+  return basicSimplifiedToTraditional(String(text || '')).toLowerCase().replace(/\s+/g, '');
+}
+
+// 指令面板搜尋：空搜尋列常用指令，有字就同時找指令、字幕句與時間註記
+export function searchCommandPalette(query = '', cues = [], tacks = [], limit = 30) {
+  const q = paletteNorm(query);
+  const items = [];
+  for (const cmd of COMMAND_PALETTE_COMMANDS) {
+    const hay = paletteNorm(`${cmd.label} ${cmd.hint} ${cmd.keywords} ${cmd.id}`);
+    if (!q || hay.includes(q)) items.push({ kind: 'command', id: cmd.id, label: cmd.label, hint: cmd.hint });
+  }
+  if (q) {
+    (cues || []).forEach((cue, i) => {
+      const translated = Object.values(cue.translations || {}).filter(Boolean).join(' ');
+      if (!paletteNorm(`${cue.text || ''} ${translated}`).includes(q)) return;
+      items.push({
+        kind: 'cue', id: `cue:${cue.id || i}`, cueId: cue.id || '', index: i,
+        label: cleanCueText(cue.text || '') || `第${i + 1}句`,
+        hint: `字幕 ${formatClock(cue.start)}，點了跳到這句`, start: Number(cue.start) || 0,
+      });
+    });
+    for (const tack of normalizeTacks(tacks)) {
+      if (!paletteNorm(tack.text).includes(q)) continue;
+      items.push({
+        kind: 'tack', id: `tack:${tack.id}`, tackId: tack.id,
+        label: tack.text, hint: `註記 ${formatClock(tack.time)}，點了跳到這裡`, start: tack.time,
+      });
+    }
+  }
+  return items.slice(0, Math.max(1, limit));
+}
+
+// 時間註記Tacks：釘在一段時間上的提醒，照時間排序，文字強制繁體不用句號
+export function normalizeTacks(tacks = []) {
+  if (!Array.isArray(tacks)) return [];
+  return tacks
+    .filter((t) => t && Number.isFinite(Number(t.time)) && String(t.text || '').trim())
+    .map((t) => ({
+      id: String(t.id || uid('tack')),
+      time: Math.max(0, Math.round(Number(t.time) * 1000) / 1000),
+      text: cleanCueText(t.text).slice(0, 200),
+    }))
+    .filter((t) => t.text)
+    .sort((a, b) => a.time - b.time)
+    .slice(0, 1000);
+}
+export function addTack(tacks = [], { time = 0, text = '', cueText = '' } = {}) {
+  const label = cleanCueText(text) || cleanCueText(cueText);
+  const current = normalizeTacks(tacks);
+  if (!label) return { tacks: current, tack: null };
+  const tack = { id: uid('tack'), time: Math.max(0, Math.round((Number(time) || 0) * 1000) / 1000), text: label.slice(0, 200) };
+  return { tacks: normalizeTacks([...current, tack]), tack };
+}
+export function removeTack(tacks = [], id = '') {
+  return normalizeTacks(tacks).filter((t) => t.id !== id);
+}
+
+// 批次修改變更清單：改了幾句、刪幾個贅詞、替換幾處、可不可復原，一次講清
+export function batchChangeSummary({ label = '批次修改', beforeCount = null, afterCount = null, changedCount = null, deletedCount = 0, replacedCount = 0, canUndo = true } = {}) {
+  const bits = [label];
+  if (beforeCount != null && afterCount != null && beforeCount !== afterCount) bits.push(`${beforeCount}句變${afterCount}句`);
+  else if (afterCount != null) bits.push(`共${afterCount}句`);
+  if (changedCount) bits.push(`改${changedCount}句`);
+  if (deletedCount) bits.push(`刪贅詞${deletedCount}個`);
+  if (replacedCount) bits.push(`替換${replacedCount}處`);
+  if (!changedCount && !deletedCount && !replacedCount && beforeCount === afterCount) bits.push('沒有需要改的地方');
+  bits.push(canUndo ? '可按復原還原' : '這次不能復原');
+  return bits.join('，');
+}
+
+// 專案檔JSON：字幕、註記、樣式、模式與切點留在本機檔案，AI agent或其他工具可接手
+export const PROJECT_FORMAT = 'ai-subtitle-project';
+export const PROJECT_VERSION = 1;
+
+function sanitizeProjectCue(cue, index) {
+  if (!cue || typeof cue !== 'object') return null;
+  const start = Number(cue.start);
+  const end = Number(cue.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) return null;
+  const text = cleanCueText(cue.text || '');
+  if (!text) return null;
+  const out = { id: String(cue.id || `cue-${index + 1}`), start, end: end === start ? start + 0.4 : end, text };
+  if (cue.translations && typeof cue.translations === 'object') {
+    out.translations = {};
+    for (const lang of ['en', 'th']) {
+      if (typeof cue.translations[lang] === 'string' && cue.translations[lang].trim()) out.translations[lang] = cue.translations[lang].trim();
+    }
+    if (!Object.keys(out.translations).length) delete out.translations;
+  }
+  for (const key of ['translationStatus', 'translationChecks', 'backTranslations']) {
+    if (cue[key] && typeof cue[key] === 'object' && !Array.isArray(cue[key])) out[key] = { ...cue[key] };
+  }
+  if (cue.keepLong) out.keepLong = true;
+  return out;
+}
+
+export function serializeProject(input = {}) {
+  const cues = (Array.isArray(input.cues) ? input.cues : [])
+    .map(sanitizeProjectCue).filter(Boolean).slice(0, 10000);
+  const originalCues = (Array.isArray(input.originalCues) ? input.originalCues : [])
+    .map(sanitizeProjectCue).filter(Boolean).slice(0, 10000);
+  const style = normalizeSubtitleStyle(input.subtitleStyle || {});
+  const cut = Number(input.cut);
+  return {
+    format: PROJECT_FORMAT,
+    version: PROJECT_VERSION,
+    app: 'AI字幕',
+    fileName: basicSimplifiedToTraditional(String(input.fileName || '字幕')).slice(0, 200),
+    exportedAt: input.exportedAt || new Date().toISOString(),
+    cues,
+    originalCues,
+    tacks: normalizeTacks(input.tacks || []),
+    subtitleStyle: {
+      preset: style.preset, size: style.size, position: style.position,
+      color: style.color, noPunctuation: style.noPunctuation,
+    },
+    exportMode: normalizeExportMode(input.exportMode),
+    cut: Number.isFinite(cut) && cut > 0 ? cut : null,
+    intro: {
+      enabled: input.intro?.enabled !== false,
+      title: cleanCueText(input.intro?.title || ''),
+      subtitle: cleanCueText(input.intro?.subtitle || ''),
+      outro: cleanCueText(input.intro?.outro || ''),
+      brand: cleanCueText(input.intro?.brand || 'AI字幕') || 'AI字幕',
+    },
+    rules: {
+      glossary: String(input.rules?.glossary || '').slice(0, 20000),
+      deleteWords: String(input.rules?.deleteWords || '').slice(0, 5000),
+      replaceRules: String(input.rules?.replaceRules || '').slice(0, 10000),
+    },
+    note: '這是AI字幕專案檔，cues是繁體字幕與譯文，tacks是時間註記，AI agent改完照同格式匯回本站即可還原，不要改format與version',
+  };
+}
+
+export function projectFileDownload(input = {}) {
+  const project = serializeProject(input);
+  const base = project.fileName.replace(/\.[^.]+$/, '') || '字幕';
+  return { filename: `${base}-專案.json`, text: JSON.stringify(project, null, 2) + '\n', project };
+}
+
+// 匯入先完整驗證才回傳，格式錯誤只回錯誤訊息，呼叫端不要動現有資料
+export function parseProjectFile(text = '') {
+  let data;
+  try {
+    data = JSON.parse(String(text || '').replace(/^\ufeff/, ''));
+  } catch {
+    return { ok: false, error: '專案檔讀不到，這不是正確的JSON，現有字幕沒有被動到' };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, error: '專案檔格式不對，裡面要是一個物件，現有字幕沒有被動到' };
+  }
+  if (data.format !== PROJECT_FORMAT) {
+    return { ok: false, error: '這不是AI字幕專案檔，format對不上，現有字幕沒有被動到' };
+  }
+  if (Number(data.version) !== PROJECT_VERSION) {
+    return { ok: false, error: `專案檔版本${data.version ?? '不明'}本站還不支援，現有字幕沒有被動到` };
+  }
+  if (!Array.isArray(data.cues)) {
+    return { ok: false, error: '專案檔裡沒有cues字幕清單，現有字幕沒有被動到' };
+  }
+  const cues = data.cues.map(sanitizeProjectCue);
+  if (cues.some((cue) => !cue)) {
+    return { ok: false, error: '專案檔有字幕時間或文字不正確，整份先不匯入，現有字幕沒有被動到' };
+  }
+  if (data.tacks !== undefined && !Array.isArray(data.tacks)) {
+    return { ok: false, error: '專案檔的tacks註記格式不對，現有字幕沒有被動到' };
+  }
+  const project = serializeProject({ ...data, cues });
+  return { ok: true, project };
 }

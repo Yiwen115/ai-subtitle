@@ -227,3 +227,9 @@ mark.term{background:var(--term-bg);color:#a9e5c3;padding:0 2px}
   .timeline-bar .zoom input{width:90px}
   #wave-time{min-width:0}
 }
+
+.part-list{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.part-btn{font-size:12px;padding:5px 8px}
+.part-export-list{margin:8px 0}
+.part-export-row{display:flex;align-items:center;gap:6px;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+.part-export-row span{font-weight:800;margin-right:auto}

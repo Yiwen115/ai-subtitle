@@ -1907,3 +1907,166 @@ export const RECORDER_MIME_CANDIDATES = [
   'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4',
   'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
 ];
+
+// ---------- 超過10分鐘平均自然切段 ----------
+// 段數以每段不超過約10分鐘計算，但各段平均分配，不是切滿10分鐘再剩尾巴
+// 例如12分19秒切2段各約6分10秒，20分鐘切2段各約10分鐘，25分鐘切3段各約8分20秒
+// 實際切點在平均目標附近找靜音、句間空檔或句尾，不切在句中
+export const PART_TARGET_SECONDS = 600;
+export const PART_SEARCH_WINDOW_SECONDS = 60;
+
+function partCandidateList(input, cues) {
+  const list = [];
+  const add = (time, score = 0, kind = 'silence', duration = 0) => {
+    const t = Number(time);
+    if (Number.isFinite(t) && t > 0) list.push({ time: t, score, kind, duration: Number(duration) || 0 });
+  };
+  for (const item of input || []) {
+    if (typeof item === 'number') add(item, 2, 'silence');
+    else if (item) {
+      const start = Number(item.start);
+      const end = Number(item.end);
+      const time = Number.isFinite(Number(item.time))
+        ? Number(item.time)
+        : (Number.isFinite(start) && Number.isFinite(end) ? (start + end) / 2 : start);
+      const duration = Number(item.duration) || (Number.isFinite(start) && Number.isFinite(end) ? end - start : 0);
+      add(time, Number(item.score) || 2 + Math.min(4, duration), item.kind || 'silence', duration);
+    }
+  }
+  const sorted = [...(cues || [])]
+    .filter((cue) => Number.isFinite(cue?.start) && Number.isFinite(cue?.end))
+    .sort((a, b) => a.start - b.start);
+  sorted.forEach((cue, i) => {
+    const sentenceEnd = /[。！？!?…]$/.test(String(cue.text || '').trim());
+    add(cue.end, sentenceEnd ? 3 : 1, 'sentence-end');
+    const next = sorted[i + 1];
+    if (next && next.start > cue.end) {
+      const gap = next.start - cue.end;
+      add((cue.end + next.start) / 2, 2 + Math.min(4, gap), 'cue-gap', gap);
+    }
+  });
+  return list;
+}
+
+export function planNaturalParts(duration, candidatesOrOptions = [], maybeOptions = {}) {
+  const total = Math.max(0, Number(duration) || 0);
+  if (!total) return [];
+  const options = Array.isArray(candidatesOrOptions)
+    ? { ...maybeOptions, silences: candidatesOrOptions }
+    : { ...(candidatesOrOptions || {}), ...maybeOptions };
+  const maxPartSeconds = Math.max(60, Number(options.targetSeconds) || PART_TARGET_SECONDS);
+  const count = Math.max(1, Math.ceil(total / maxPartSeconds));
+  if (count === 1) return [{ index: 1, start: 0, end: total, duration: total }];
+  // 平均每段長度是切點目標，10分鐘只是段數上限，不是第一段要切滿的長度
+  const balancedSeconds = total / count;
+  const windowSec = Math.max(15, Number(options.searchWindowSeconds)
+    || Math.min(PART_SEARCH_WINDOW_SECONDS, Math.max(30, balancedSeconds * 0.2)));
+  const cues = options.cues || [];
+  const candidates = partCandidateList(options.silences || options.candidates || [], cues);
+  const insideCue = (time) => cues.some((cue) => time > cue.start + 0.05 && time < cue.end - 0.05);
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < count - 1; i++) {
+    const remainingParts = count - i;
+    // 每切一段就用剩餘長度重新平均，避免誤差累積到最後一段
+    const ideal = start + (total - start) / remainingParts;
+    // 候選切點另外受平均目標附近的搜尋範圍限制，這裡只守基本段長
+    const minCut = start + 60;
+    const maxCut = total - (remainingParts - 1) * 60;
+    let best = null;
+    for (const candidate of candidates) {
+      const time = candidate.time;
+      if (time < minCut || time > maxCut) continue;
+      if (Math.abs(time - ideal) > windowSec) continue;
+      if (insideCue(time)) continue;
+      // 距離平均目標越近越好，靜音越久、句尾越完整只小幅加分，不把切點拉遠
+      const cost = Math.abs(time - ideal) - candidate.score * 2;
+      if (!best || cost < best.cost) best = { time, cost, kind: candidate.kind };
+    }
+    let cut = best ? best.time : ideal;
+    if (!best && insideCue(cut)) {
+      const cue = cues.find((item) => cut > item.start + 0.05 && cut < item.end - 0.05);
+      if (cue) cut = Math.abs(cut - cue.start) <= Math.abs(cue.end - cut) ? cue.start : cue.end;
+    }
+    cut = Math.min(maxCut, Math.max(minCut, cut));
+    parts.push({ index: i + 1, start, end: cut, duration: cut - start, cutKind: best?.kind || 'boundary' });
+    start = cut;
+  }
+  parts.push({ index: count, start, end: total, duration: total - start });
+  return parts;
+}
+
+// 從16kHz單聲道音訊找靜音段，給自然切段用
+export function silenceCandidatesFromSamples(samples, sampleRate = 16000, options = {}) {
+  const data = samples || [];
+  const rate = Math.max(1000, Number(sampleRate) || 16000);
+  const frameSec = Number(options.frameSeconds) || 0.1;
+  const frame = Math.max(1, Math.round(rate * frameSec));
+  const frames = Math.floor(data.length / frame);
+  if (!frames) return [];
+  const rms = new Float64Array(frames);
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    const from = f * frame;
+    for (let i = 0; i < frame; i++) sum += data[from + i] * data[from + i];
+    rms[f] = Math.sqrt(sum / frame);
+  }
+  const sorted = [...rms].sort((a, b) => a - b);
+  const percentile = (p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] || 0;
+  const threshold = Math.max(0.004, Math.min(percentile(0.35) * 1.8, percentile(0.7) * 0.45));
+  const minSec = Number(options.minSilenceSeconds) || 0.6;
+  const out = [];
+  let runStart = -1;
+  for (let f = 0; f <= frames; f++) {
+    const quiet = f < frames && rms[f] <= threshold;
+    if (quiet && runStart < 0) runStart = f;
+    if (!quiet && runStart >= 0) {
+      const start = runStart * frameSec;
+      const end = f * frameSec;
+      if (end - start >= minSec && start > 0) {
+        out.push({
+          time: (start + end) / 2, start, end, duration: end - start,
+          score: 2 + Math.min(4, end - start), kind: 'silence',
+        });
+      }
+      runStart = -1;
+    }
+  }
+  return out;
+}
+
+// 取某一段字幕，時間歸零，跨段句子只保留該段範圍
+export function cuesForPart(cues, part, options = {}) {
+  if (!part) return [];
+  const reset = options.reset !== false;
+  return (cues || [])
+    .filter((cue) => cue.end > part.start && cue.start < part.end)
+    .map((cue) => {
+      const start = Math.max(cue.start, part.start);
+      const end = Math.min(cue.end, part.end);
+      const offset = reset ? part.start : 0;
+      return { ...cue, start: start - offset, end: Math.max(end - offset, start - offset + 0.1) };
+    })
+    .filter((cue) => cue.text && cue.text.trim());
+}
+
+export function partSrtDownload(cues, fileName = '字幕', part, lang = null) {
+  const partCues = cuesForPart(cues, part);
+  const base = String(fileName || '字幕').replace(/\.[^.]+$/, '') || '字幕';
+  const name = `${base}-第${part?.index || 1}段`;
+  return lang ? bilingualSrtDownload(partCues, name, lang) : srtDownload(partCues, name);
+}
+
+// 辨識小段清單：先平均分自然段，段內再切2分鐘送辨識，時間一律全域
+export function transcriptionBlocks(parts, blockSeconds = 120) {
+  const blocks = [];
+  for (const part of parts || []) {
+    let start = part.start;
+    while (start < part.end - 0.01) {
+      const end = Math.min(part.end, start + blockSeconds);
+      blocks.push({ start, end, partIndex: part.index, partCount: parts.length });
+      start = end;
+    }
+  }
+  return blocks;
+}

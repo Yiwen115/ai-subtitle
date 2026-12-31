@@ -11,6 +11,7 @@ import {
   validateTranslation, cleanTranslationText, naturalSegmentCues, detectCueGaps, estimateEtaSeconds,
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, formatEta, wrapChineseText,
+  planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -34,6 +35,7 @@ const els = {
   subSize: $('sub-size'), subPosition: $('sub-position'), subColor: $('sub-color'), subNoPunct: $('sub-no-punct'),
   btnExportVideo: $('btn-export-video'), btnCancelVideo: $('btn-cancel-video'),
   videoExportStatus: $('video-export-status'), videoExportResult: $('video-export-result'),
+  partList: $('part-list'), partExportList: $('part-export-list'),
 };
 
 const state = {
@@ -50,6 +52,7 @@ const state = {
   chromeTranslators: new Map(),
   peaks: null, peaksFor: null, wavePromise: null, waveStart: 0, waveDrag: null,
   pendingCorrection: null, exportingVideo: false, cancelVideoExport: false, lastOverlayText: null,
+  parts: [], blocks: [], silences: [],
 };
 
 // ---------- 步驟導覽與區塊展開 ----------
@@ -151,7 +154,7 @@ function storageKey() {
 function blankResult(file) {
   return {
     file, status: '待處理', cues: [], originalCues: [], preTrimCues: [],
-    issues: [], chapters: [], nextBlock: 0, totalBlocks: 0, error: '', deletedCount: 0, replacedCount: 0, translationFailed: 0, translationCheck: 0,
+    issues: [], chapters: [], parts: [], nextBlock: 0, totalBlocks: 0, error: '', deletedCount: 0, replacedCount: 0, translationFailed: 0, translationCheck: 0,
   };
 }
 function currentResult() {
@@ -165,6 +168,7 @@ function syncCurrentResult(status) {
   result.preTrimCues = state.preTrimCues;
   result.issues = state.issues;
   result.chapters = state.chapters;
+  result.parts = state.parts;
   result.nextBlock = state.nextBlock;
   result.totalBlocks = state.totalBlocks;
   if (status) result.status = status;
@@ -176,7 +180,7 @@ function autosave() {
     try {
       localStorage.setItem(key, JSON.stringify({
         cues: state.cues, originalCues: state.originalCues, preTrimCues: state.preTrimCues,
-        issues: state.issues, chapters: state.chapters, savedAt: Date.now(),
+        issues: state.issues, chapters: state.chapters, parts: state.parts, savedAt: Date.now(),
       }));
     } catch { /* 空間不足時略過 */ }
   }
@@ -196,6 +200,7 @@ function restoreSaved() {
       state.preTrimCues = data.preTrimCues || [];
       state.issues = data.issues || [];
       state.chapters = data.chapters || [];
+      state.parts = data.parts || [];
       return true;
     }
   } catch {}
@@ -377,6 +382,7 @@ function selectFile(file, index = state.files.indexOf(file)) {
     state.preTrimCues = [];
     state.issues = [];
     state.chapters = [];
+    state.parts = []; state.blocks = []; state.silences = [];
     state.undoStack = [];
     els.btnUndo.disabled = true;
   }
@@ -399,6 +405,7 @@ function selectFile(file, index = state.files.indexOf(file)) {
     state.preTrimCues = result.preTrimCues || [];
     state.issues = result.issues || [];
     state.chapters = result.chapters || [];
+    state.parts = result.parts || [];
     restored = true;
   } else if (importedCues) {
     state.cues = importedCues.cues;
@@ -406,6 +413,7 @@ function selectFile(file, index = state.files.indexOf(file)) {
     state.preTrimCues = importedCues.preTrimCues;
     state.issues = importedCues.issues;
     state.chapters = importedCues.chapters;
+    state.parts = [];
     restored = true;
     syncCurrentResult('完成');
   } else if (!sameFile) {
@@ -421,6 +429,7 @@ function selectFile(file, index = state.files.indexOf(file)) {
 }
 els.video.addEventListener('loadedmetadata', () => {
   state.duration = els.video.duration || 0;
+  if (state.duration > 600 && !state.parts.length) updateParts(state.duration, state.silences);
   drawWaveform();
   if (state.currentFile && state.duration) {
     els.fileInfo.textContent += `，${formatClock(state.duration)}`;
@@ -443,6 +452,80 @@ async function decodeAudio(file) {
   return { data: rendered.getChannelData(0).slice(), duration: decoded.duration };
 }
 
+
+// ---------- 超過10分鐘平均自然切段 ----------
+function updateParts(duration = state.duration, silences = state.silences) {
+  const total = Number(duration) || 0;
+  if (!total) { state.parts = []; renderParts(); return state.parts; }
+  state.parts = planNaturalParts(total, { silences: silences || [], cues: state.cues });
+  state.blocks = transcriptionBlocks(state.parts, 120);
+  syncCurrentResult();
+  renderParts();
+  drawWaveform();
+  return state.parts;
+}
+function currentParts() {
+  if (state.parts.length) return state.parts;
+  const total = timelineDuration();
+  return total > 600 ? planNaturalParts(total, { silences: state.silences, cues: state.cues }) : [];
+}
+function renderParts() {
+  const parts = currentParts();
+  if (els.partList) {
+    els.partList.innerHTML = '';
+    if (parts.length > 1) {
+      parts.forEach((part) => {
+        const btn = document.createElement('button');
+        btn.className = 'part-btn';
+        btn.textContent = `第${part.index}段 ${formatClock(part.start)}-${formatClock(part.end)}`;
+        btn.addEventListener('click', () => {
+          if (els.video.src) { els.video.currentTime = part.start; els.video.play().catch(() => {}); }
+          drawWaveform();
+        });
+        els.partList.appendChild(btn);
+      });
+    }
+  }
+  if (els.partExportList) {
+    els.partExportList.innerHTML = '';
+    if (parts.length > 1 && state.cues.length) {
+      parts.forEach((part) => {
+        const row = document.createElement('div');
+        row.className = 'part-export-row';
+        const label = document.createElement('span');
+        label.textContent = `第${part.index}段`;
+        row.appendChild(label);
+        const srt = document.createElement('button');
+        srt.className = 'small';
+        srt.textContent = 'SRT';
+        srt.disabled = !cuesForPart(state.cues, part).length;
+        srt.addEventListener('click', () => downloadPartSrt(part));
+        row.appendChild(srt);
+        for (const lang of ['en', 'th']) {
+          if (!cuesForPart(state.cues, part).some((cue) => cue.translations?.[lang])) continue;
+          const bilingual = document.createElement('button');
+          bilingual.className = 'small';
+          bilingual.textContent = `${TRANSLATION_LANGUAGES[lang].pairLabel}SRT`;
+          bilingual.addEventListener('click', () => downloadPartSrt(part, lang));
+          row.appendChild(bilingual);
+        }
+        const videoBtn = document.createElement('button');
+        videoBtn.className = 'small';
+        videoBtn.textContent = '影片';
+        videoBtn.disabled = !state.currentFile || state.exportingVideo;
+        videoBtn.addEventListener('click', () => exportBurnedVideo(part));
+        row.appendChild(videoBtn);
+        els.partExportList.appendChild(row);
+      });
+    }
+  }
+}
+function downloadPartSrt(part, lang = null) {
+  convertAllTraditional();
+  const file = partSrtDownload(state.cues, state.currentFile?.name || state.importedName || '字幕', part, lang);
+  download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
+  els.exportNote.textContent = `已下載第${part.index}段，${cuesForPart(state.cues, part).length}句${exportWarning(lang)}`;
+}
 
 // ---------- 波形時間軸：拖字幕塊改時間、防重疊 ----------
 function timelineDuration() {
@@ -470,9 +553,12 @@ async function ensureWaveform(file) {
     try {
       const { data, duration } = await decodeAudio(file);
       if (state.currentFile !== file) return;
-      if (!state.audioData) state.audioData = data;
+      state.audioData = data;
       state.duration = duration || state.duration;
       state.peaks = waveformPeaks(data, 4000);
+      state.silences = silenceCandidatesFromSamples(data, 16000);
+      if (!(state.nextBlock > 0 && state.parts.length)) updateParts(state.duration, state.silences);
+      else renderParts();
     } catch { if (state.currentFile === file) state.peaks = null; }
     drawWaveform();
   })();
@@ -544,6 +630,15 @@ function drawWaveform() {
       const label = `${i + 1} ${cue.text || ''}`;
       ctx.fillText(label.slice(0, Math.max(2, Math.floor((w - 8) / 11))), x + 5, 132);
     }
+  });
+  // 自然切段線
+  currentParts().slice(1).forEach((part) => {
+    const x = xOf(part.start);
+    if (x < 0 || x > width) return;
+    ctx.strokeStyle = '#f5c542'; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#f5c542'; ctx.font = '11px sans-serif';
+    ctx.fillText(`第${part.index}段`, x + 4, 34);
   });
   // 播放頭
   const px = xOf(els.video.currentTime || 0);
@@ -667,6 +762,10 @@ function resolveJob(outcome) {
   updateBusyButtons();
   if (resolve) resolve(outcome);
 }
+function partPhase(phase, blockIndex) {
+  const block = state.blocks[blockIndex];
+  return block && block.partCount > 1 ? `第${block.partIndex}段${phase}` : phase;
+}
 function startWorker() {
   if (!state.worker) {
     state.worker = new Worker('asr-worker.js', { type: 'module' });
@@ -702,7 +801,9 @@ async function startTranscription(fromBlock = 0, options = {}) {
         const { data, duration } = await decodeAudio(state.currentFile);
         state.audioData = data;
         state.duration = duration;
-        state.peaks = waveformPeaks(data, 4000); state.peaksFor = state.currentFile; drawWaveform();
+        state.peaks = waveformPeaks(data, 4000); state.peaksFor = state.currentFile;
+        state.silences = silenceCandidatesFromSamples(data, 16000);
+        drawWaveform();
       } finally {
         state.decoding = false;
       }
@@ -736,6 +837,10 @@ async function startTranscription(fromBlock = 0, options = {}) {
     renderAll();
     renderFileQueue();
   }
+  if (fromBlock > 0 && state.parts.length) state.blocks = transcriptionBlocks(state.parts, 120);
+  else updateParts(state.duration || state.audioData.length / 16000, state.silences);
+  state.totalBlocks = state.blocks.length;
+  if (fromBlock > state.totalBlocks) fromBlock = state.totalBlocks;
   state.nextBlock = fromBlock;
   if (cloudBase()) {
     const cloud = await cloudTranscribe(fromBlock);
@@ -766,7 +871,7 @@ async function startTranscription(fromBlock = 0, options = {}) {
   const [modelId, mode] = els.model.value.split('|');
   worker.postMessage({
     type: 'transcribe', model: modelId, wordTimestamps: mode === 'word',
-    audio: audioCopy, blockSeconds: 120, startBlock: fromBlock,
+    audio: audioCopy, blockSeconds: 120, startBlock: fromBlock, blocks: state.blocks,
   }, [audioCopy.buffer]);
   return outcomePromise;
 }
@@ -809,7 +914,7 @@ function onWorkerMessage(event) {
     state.totalBlocks = msg.totalBlocks;
     state.nextBlock = msg.block;
     syncCurrentResult();
-    progressPhase('辨識中', msg.block / msg.totalBlocks, msg.block + 1, msg.totalBlocks);
+    progressPhase(partPhase('辨識中', msg.block), msg.block / msg.totalBlocks, msg.block + 1, msg.totalBlocks);
   } else if (msg.type === 'block-done') {
     state.completedBlocks = msg.block + 1;
     state.nextBlock = msg.block + 1;
@@ -821,7 +926,7 @@ function onWorkerMessage(event) {
     if (state.cues.length && !state.autoRunning) { openStep('step-proof'); setCurrentStep(2); }
     renderCues();
     autosave();
-    progressPhase('辨識中', (msg.block + 1) / msg.totalBlocks, msg.block + 1, msg.totalBlocks);
+    progressPhase(partPhase('辨識中', msg.block), (msg.block + 1) / msg.totalBlocks, msg.block + 1, msg.totalBlocks);
   } else if (msg.type === 'done') {
     if (state.jobAuto) {
       state.cues = normalizeCues(state.cues);
@@ -922,28 +1027,31 @@ function encodeWavBase64(samples, rate = 16000) {
 // 雲端逐段辨識，成功回true；失敗回false並保留已完成段落給本機接續
 async function cloudTranscribe(fromBlock = 0) {
   const rate = 16000;
-  const blockSeconds = 120;
-  const totalBlocks = Math.ceil(state.audioData.length / (blockSeconds * rate));
+  if (!state.blocks.length) updateParts(state.duration || state.audioData.length / rate, state.silences);
+  const blocks = state.blocks;
+  const totalBlocks = blocks.length;
   state.totalBlocks = totalBlocks;
   for (let block = fromBlock; block < totalBlocks; block++) {
     if (state.cancelRequested) return { ok: false, paused: true, nextBlock: block };
-    progressPhase('雲端辨識中', block / totalBlocks, block + 1, totalBlocks);
-    const from = block * blockSeconds * rate;
-    const slice = state.audioData.subarray(from, Math.min(state.audioData.length, from + blockSeconds * rate));
+    const seg = blocks[block];
+    progressPhase(partPhase('雲端辨識中', block), block / totalBlocks, block + 1, totalBlocks);
+    const from = Math.floor(seg.start * rate);
+    const to = Math.min(state.audioData.length, Math.ceil(seg.end * rate));
+    const slice = state.audioData.subarray(from, to);
     try {
       const data = await cloudFetch('/transcribe', { audio: encodeWavBase64(slice, rate) });
-      const chunks = (data.segments || []).map((seg) => ({
-        start: seg.start + from / rate,
-        end: seg.end + from / rate,
-        text: toTraditional(seg.text || ''),
-      })).filter((c) => c.text);
+      const chunks = (data.segments || []).map((item) => ({
+        start: Math.min(seg.end, seg.start + Math.max(0, item.start || 0)),
+        end: Math.min(seg.end, seg.start + Math.max(item.end || 0, (item.start || 0) + 0.1)),
+        text: toTraditional(item.text || ''),
+      })).filter((c) => c.text && c.end > c.start);
       state.cues = normalizeCues([...state.cues, ...chunks]);
       state.completedBlocks = block + 1;
       state.nextBlock = block + 1;
       syncCurrentResult();
       renderCues();
       autosave();
-      progressPhase('雲端辨識中', (block + 1) / totalBlocks, block + 1, totalBlocks);
+      progressPhase(partPhase('雲端辨識中', block), (block + 1) / totalBlocks, block + 1, totalBlocks);
     } catch (err) {
       cloudFallbackNote(err);
       return { ok: false, nextBlock: block };
@@ -1902,7 +2010,7 @@ function drawBurnedSubtitle(ctx, canvas, cue, st) {
     y += lineHeight;
   }
 }
-async function exportBurnedVideo() {
+async function exportBurnedVideo(part = null) {
   if (state.exportingVideo || !state.currentFile || !state.cues.length) return;
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
     els.videoExportStatus.textContent = '此瀏覽器不支援匯出影片，換Chrome試試';
@@ -1916,7 +2024,7 @@ async function exportBurnedVideo() {
   els.btnExportVideo.disabled = true;
   els.btnCancelVideo.disabled = false;
   els.videoExportResult.innerHTML = '';
-  els.videoExportStatus.textContent = '準備中';
+  els.videoExportStatus.textContent = part ? `第${part.index}段準備中` : '準備中';
   const sourceUrl = URL.createObjectURL(state.currentFile);
   const video = document.createElement('video');
   video.src = sourceUrl;
@@ -1928,7 +2036,10 @@ async function exportBurnedVideo() {
       video.onloadedmetadata = resolve;
       video.onerror = () => reject(new Error('影片讀取失敗'));
     });
-    const duration = video.duration || timelineDuration();
+    const fullDuration = video.duration || timelineDuration();
+    const segStart = part ? Math.max(0, part.start) : 0;
+    const segEnd = part ? Math.min(fullDuration, part.end) : fullDuration;
+    const duration = Math.max(0.1, segEnd - segStart);
     const maxWidth = 1920;
     const ratio = Math.min(1, maxWidth / (video.videoWidth || 1280));
     const canvas = document.createElement('canvas');
@@ -1963,17 +2074,26 @@ async function exportBurnedVideo() {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       // 防閃爍顯示選句，只影響燒錄畫面，不改SRT
       drawBurnedSubtitle(ctx, canvas, displayCueAt(cues, video.currentTime), st);
-      const pct = duration ? Math.min(100, Math.round(video.currentTime / duration * 100)) : 0;
-      const eta = Math.max(0, Math.round(duration - video.currentTime));
-      els.videoExportStatus.textContent = `匯出中 ${pct}% ${formatEta(eta)}，即時錄製`;
-      if (!video.ended && !state.cancelVideoExport) raf = requestAnimationFrame(draw);
+      const elapsed = Math.min(duration, Math.max(0, video.currentTime - segStart));
+      const pct = Math.min(100, Math.round(elapsed / duration * 100));
+      const eta = Math.max(0, Math.round(duration - elapsed));
+      els.videoExportStatus.textContent = `${part ? `第${part.index}段` : ''}匯出中 ${pct}% ${formatEta(eta)}，即時錄製`;
+      if (!video.ended && video.currentTime < segEnd && !state.cancelVideoExport) raf = requestAnimationFrame(draw);
     };
+    if (segStart > 0) {
+      await new Promise((resolve) => {
+        const done = () => { video.removeEventListener('seeked', done); resolve(); };
+        video.addEventListener('seeked', done);
+        video.currentTime = segStart;
+        setTimeout(done, 3000);
+      });
+    }
     recorder.start(1000);
     await video.play();
     draw();
     await new Promise((resolve) => {
       const check = setInterval(() => {
-        if (video.ended || state.cancelVideoExport) { clearInterval(check); resolve(); }
+        if (video.ended || video.currentTime >= segEnd || state.cancelVideoExport) { clearInterval(check); resolve(); }
       }, 250);
     });
     cancelAnimationFrame(raf);
@@ -1988,7 +2108,7 @@ async function exportBurnedVideo() {
     const ext = type.includes('mp4') ? 'mp4' : 'webm';
     const blob = new Blob(chunks, { type });
     const url = URL.createObjectURL(blob);
-    const filename = `${baseName()}-字幕版.${ext}`;
+    const filename = part ? `${baseName()}-第${part.index}段-字幕版.${ext}` : `${baseName()}-字幕版.${ext}`;
     const preview = document.createElement('video');
     preview.controls = true;
     preview.playsInline = true;
@@ -2006,14 +2126,16 @@ async function exportBurnedVideo() {
     state.exportingVideo = false;
     els.btnCancelVideo.disabled = true;
     els.btnExportVideo.disabled = !(state.cues.length && state.currentFile);
+    renderParts();
     URL.revokeObjectURL(sourceUrl);
     if (audioCtx) audioCtx.close().catch(() => {});
   }
 }
-els.btnExportVideo.addEventListener('click', exportBurnedVideo);
+els.btnExportVideo.addEventListener('click', () => exportBurnedVideo());
 els.btnCancelVideo.addEventListener('click', () => { state.cancelVideoExport = true; });
 
 function renderAll() {
+  renderParts();
   renderCues();
   renderIssues();
   renderChapters();

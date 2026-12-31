@@ -14,6 +14,7 @@ import {
   MAX_CHINESE_LINE_CHARS, detectCueGaps, estimateEtaSeconds, formatEta, cuesToTxt, issuesToTxt, chaptersToTxt,
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES,
+  planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
 } from './lib.js';
 
 let passed = 0;
@@ -751,6 +752,71 @@ check('修正記憶萃取差異並合併規則', () => {
   const merged = mergeCorrectionRule('舊詞→新詞\n中養→錯的', correctionRule('中養承諾', '終養承諾'));
   assert.equal(merged, '舊詞→新詞\n中養→終養');
   assert.ok(!/[这个时请点赞订阅转发]/.test(correctionRule('请点赞', '請按讚').line));
+});
+
+
+check('超過10分鐘平均自然切段，9分鐘1段、12分19秒2段各約6分10秒、20分鐘2段、25分鐘3段', () => {
+  assert.deepEqual(planNaturalParts(540).map((p) => [p.start, p.end]), [[0, 540]]);
+  // 739秒不能切成586加153，平均目標是369.5秒，586秒的遠處靜音不能把切點拉走
+  const teaching = planNaturalParts(739, [{ time: 586, duration: 3 }]);
+  assert.equal(teaching.length, 2);
+  assert.ok(Math.abs(teaching[0].end - 369.5) < 1, `切點應接近370秒，實際${teaching[0].end}`);
+  assert.ok(teaching.every((p) => p.duration > 300 && p.duration < 440), '兩段都要約6分鐘，不能一段只剩2分鐘');
+  // 平均目標附近有靜音就切靜音，仍維持平均
+  const teachingNatural = planNaturalParts(739, [{ time: 365, duration: 1 }, { time: 586, duration: 3 }]);
+  assert.equal(teachingNatural[0].end, 365);
+  assert.deepEqual(teachingNatural.map((p) => p.duration), [365, 374]);
+  const twenty = planNaturalParts(1200, [{ time: 585, duration: 2 }]);
+  assert.equal(twenty.length, 2);
+  assert.equal(twenty[0].end, 585, '切在585秒靜音，不硬切600');
+  assert.equal(twenty[1].start, 585);
+  assert.equal(twenty[1].end, 1200);
+  const twentyFive = planNaturalParts(1500, [{ time: 492, duration: 2 }, { time: 1008, duration: 2 }]);
+  assert.equal(twentyFive.length, 3);
+  assert.deepEqual(twentyFive.map((p) => p.end), [492, 1008, 1500]);
+  assert.ok(twentyFive.every((p) => p.duration >= 450 && p.duration <= 550), '25分鐘3段各約8分20秒');
+});
+
+check('自然切段不切句中，優先句間空檔', () => {
+  const cues = [
+    { id: 'a', start: 580, end: 604, text: '這一句還沒講完' },
+    { id: 'b', start: 608, end: 620, text: '下一句開始' },
+  ];
+  const parts = planNaturalParts(1200, { silences: [{ time: 600, duration: 3 }], cues });
+  assert.equal(parts.length, 2);
+  assert.ok(!(parts[0].end > 580 && parts[0].end < 604), '不切在句中');
+  assert.equal(parts[0].end, 606, '切在句間空檔中間');
+});
+
+check('音訊靜音偵測與分段SRT時間歸零、繁體', () => {
+  const rate = 16000;
+  const samples = new Float32Array(rate * 8).fill(0.3);
+  samples.fill(0, rate * 3, rate * 5);
+  const silences = silenceCandidatesFromSamples(samples, rate);
+  assert.ok(silences.some((item) => item.start >= 2.9 && item.end <= 5.1 && item.duration >= 1.8));
+  const part = { index: 2, start: 585, end: 1200 };
+  const cues = [
+    { id: '1', start: 580, end: 590, text: '这是跨段句' },
+    { id: '2', start: 600, end: 603, text: '第二段第一句' },
+    { id: '3', start: 1300, end: 1303, text: '段外' },
+  ];
+  const partCues = cuesForPart(cues, part);
+  assert.equal(partCues.length, 2);
+  assert.equal(partCues[0].start, 0);
+  assert.equal(partCues[1].start, 15);
+  const file = partSrtDownload(cues, '老師影片.mp4', part);
+  assert.equal(file.filename, '老師影片-第2段-字幕.srt');
+  assert.ok(file.text.startsWith('\ufeff1\n00:00:00,000'));
+  assert.ok(file.text.includes('這是跨段句'));
+  assert.ok(!/[这]/.test(file.text));
+});
+
+check('辨識小段不跨自然段，合併時間全域', () => {
+  const parts = planNaturalParts(1200, [{ time: 585, duration: 2 }]);
+  const blocks = transcriptionBlocks(parts, 120);
+  assert.ok(blocks.every((b) => b.end <= 585 || b.start >= 585));
+  assert.equal(blocks.find((b) => b.partIndex === 2).start, 585);
+  assert.equal(blocks.at(-1).end, 1200);
 });
 
 

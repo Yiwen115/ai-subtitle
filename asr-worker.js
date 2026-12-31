@@ -46,7 +46,7 @@ async function loadModel(model, onProgress) {
 self.onmessage = async (event) => {
   const msg = event.data;
   if (msg.type !== 'transcribe') return;
-  const { model, audio, blockSeconds = 120, startBlock = 0, wordTimestamps = false } = msg;
+  const { model, audio, blockSeconds = 120, startBlock = 0, wordTimestamps = false, blocks: givenBlocks = null } = msg;
   try {
     self.postMessage({ type: 'status', text: '載入模型' });
     await loadModel(model, (p) => {
@@ -57,13 +57,19 @@ self.onmessage = async (event) => {
       }
     });
     const rate = 16000;
-    const totalBlocks = Math.ceil(audio.length / (blockSeconds * rate));
+    const blocks = Array.isArray(givenBlocks) && givenBlocks.length
+      ? givenBlocks
+      : Array.from({ length: Math.ceil(audio.length / (blockSeconds * rate)) }, (_, i) => ({
+        start: i * blockSeconds, end: Math.min(audio.length / rate, (i + 1) * blockSeconds),
+      }));
+    const totalBlocks = blocks.length;
     for (let block = startBlock; block < totalBlocks; block++) {
-      const from = block * blockSeconds * rate;
-      const slice = audio.subarray(from, Math.min(audio.length, from + blockSeconds * rate));
+      const seg = blocks[block];
+      const from = Math.floor(seg.start * rate);
+      const slice = audio.subarray(from, Math.min(audio.length, Math.ceil(seg.end * rate)));
       self.postMessage({
         type: 'block-start', block, totalBlocks,
-        fromSec: from / rate, toSec: (from + slice.length) / rate,
+        fromSec: seg.start, toSec: seg.end, partIndex: seg.partIndex, partCount: seg.partCount,
       });
       const out = await transcriber(slice, {
         language: 'chinese',
@@ -73,8 +79,8 @@ self.onmessage = async (event) => {
         stride_length_s: 5,
       });
       const chunks = (out.chunks || []).map((c) => ({
-        start: (c.timestamp?.[0] ?? 0) + from / rate,
-        end: (c.timestamp?.[1] ?? slice.length / rate) + from / rate,
+        start: Math.min(seg.end, seg.start + Math.max(0, c.timestamp?.[0] ?? 0)),
+        end: Math.min(seg.end, seg.start + Math.max(c.timestamp?.[1] ?? slice.length / rate, (c.timestamp?.[0] ?? 0) + 0.1)),
         text: (c.text || '').trim(),
       })).filter((c) => c.text);
       self.postMessage({ type: 'block-done', block, totalBlocks, chunks });

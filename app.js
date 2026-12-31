@@ -14,8 +14,8 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
-  recommendCut, scanPageState, assistantReply, parseYouTubeId,
-} from './lib.js?v=20261231-1445';
+  recommendCut, scanPageState, assistantReply,
+} from './lib.js?v=20261231-1448';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -2913,7 +2913,7 @@ function assistantContext() {
     tracks: state.alignedTracks, cueCount: state.cues.length,
     recommendation: rec, busy: state.autoRunning || state.transcribing || state.exportingVideo || state.completingFilm,
     error: els.alignedReport?.textContent?.includes('找不到') ? els.alignedReport.textContent.trim() : '',
-    exportMode: state.exportMode, youtube: Boolean(state.youtubeId), trimSilences: els.aiTrim?.checked !== false,
+    exportMode: state.exportMode, trimSilences: els.aiTrim?.checked !== false,
   };
 }
 function assistantSay(text, who = 'assistant') {
@@ -2939,7 +2939,6 @@ function applyAssistantAction(action) {
   else if (action.id === 'finish') wizardEls.finish?.click();
   else if (action.id === 'ask-cut') askAssistant('切哪裡好');
   else if (action.id === 'ask-status') askAssistant('現在怎麼了');
-  else if (action.id === 'focus-youtube') { document.querySelector('.ai-assistant')?.removeAttribute('open'); $('youtube-url')?.focus(); $('youtube-url')?.scrollIntoView({behavior:'smooth',block:'center'}); }
   else if (action.id === 'ask-how') askAssistant('怎麼操作');
   syncWizard();
 }
@@ -2979,29 +2978,6 @@ $('assistant-form')?.addEventListener('submit', (e) => {
   const input = $('assistant-input');
   askAssistant(input.value);
   input.value = '';
-});
-
-
-// YouTube：嵌入預覽 + 試抓公開字幕，不下載影片
-$('btn-youtube')?.addEventListener('click', async () => {
-  const input = $('youtube-url'), status = $('youtube-status');
-  const id = parseYouTubeId(input?.value || '');
-  if (!id) { if (status) status.textContent = '連結不正確，請貼完整的YouTube連結'; return; }
-  state.youtubeId = id;
-  const preview = $('wizard-preview');
-  if (preview) preview.innerHTML = `<iframe title="YouTube預覽" src="https://www.youtube-nocookie.com/embed/${id}" allowfullscreen style="width:100%;height:100%;min-height:220px;border:0"></iframe>`;
-  if (status) status.textContent = '已嵌入預覽，正在試抓公開字幕';
-  try {
-    const data = await cloudFetch('/youtube', { url: input.value.trim() });
-    const lang = data.lang?.startsWith('zh') ? 'zh' : data.lang === 'th' ? 'th' : 'en';
-    const cues = naturalSegmentCues(data.cues.map((c,i)=>({id:i+1,...c})), glossary());
-    state.alignedTracks[lang] = { name: `YouTube-${id}`, cues };
-    if (lang === 'zh') state.cues = cues;
-    if (status) status.textContent = `抓到${cues.length}句字幕，已放進來`;
-    renderCues?.(); syncWizard(); renderCutRecommend();
-  } catch (err) {
-    if (status) status.textContent = '預覽可以看，但抓不到字幕，可能是沒公開字幕或YouTube擋下，請上傳影片或字幕檔，我不會假裝下載影片';
-  }
 });
 
 selectEntry('caption');

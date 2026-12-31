@@ -2410,7 +2410,7 @@ export function scanPageState(context = {}) {
     recommendation: context.recommendation || null,
     error: context.error || '',
     busy: Boolean(context.busy),
-    exportMode: context.exportMode || 'together', youtube: Boolean(context.youtube),
+    exportMode: context.exportMode || 'together',
     trimSilences: context.trimSilences !== false,
   };
 }
@@ -2433,9 +2433,6 @@ export function assistantReply(question, cues, duration = 0, context = {}) {
 
   if (/^(嗨|hi|hello|哈囉|你好|您好)[!！。\s]*$/i.test(q)) {
     return { text: state.ready ? `嗨，東西都放好了，可以直接完成，也可以問我切哪裡好` : `嗨，我在，妳現在在「${blockName}」，${state.missing.length?`先${state.missing[0]}`:'放好檔案就能開始'}，不懂就問我怎麼操作`, action:'greet', recommendation:rec, state, actions:[...missingActions(),{id:'ask-how',label:'怎麼操作'}] };
-  }
-  if (/youtube|youtu\.be|yt連結|影片連結/i.test(q)) {
-    return { text: state.youtube ? 'YouTube已嵌入預覽，字幕抓得到會自動放進來，抓不到就要上傳影片或字幕檔，我不會假裝下載影片' : '可以貼YouTube連結在第1步，我會嵌入預覽並試抓公開字幕，抓不到就要上傳影片或字幕檔', action:'youtube', recommendation:rec, state, actions:[{id:'focus-youtube',label:'貼YouTube連結'},{id:'pick-video',label:'改上傳影片'},{id:'pick-subs',label:'改上傳字幕'}] };
   }
   if (/怎麼操作|如何操作|怎麼用|使用方法|操作步驟|下一步|然後呢/.test(q)) {
     const steps = !state.block
@@ -2471,8 +2468,3 @@ export function assistantReply(question, cues, duration = 0, context = {}) {
   return { text:`這句我還沒聽懂，妳是想問操作、切點，還是現在卡在哪一步`, action:'unknown', recommendation:rec, state, actions:[{id:'ask-how',label:'怎麼操作'},{id:'ask-cut',label:'切哪裡好'},{id:'ask-status',label:'現在怎麼了'}] };
 }
 
-export function parseYouTubeId(input=''){
-  const s=String(input).trim();
-  const m=s.match(/(?:youtube\.com\/(?:watch\?[^#]*v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/)||s.match(/^([A-Za-z0-9_-]{11})$/);
-  return m?m[1]:null;
-}

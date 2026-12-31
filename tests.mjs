@@ -18,7 +18,7 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
-  recommendCut, scanPageState, assistantReply, parseYouTubeId,
+  recommendCut, scanPageState, assistantReply,
 } from './lib.js';
 
 let passed = 0;
@@ -1012,8 +1012,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1445'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1445"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1448'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1448"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1101,16 +1101,12 @@ check('AI助手不重複回覆與浮動按鈕',()=>{
 });
 check('編輯頁淺色短版無大片黑',()=>{const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');assert.ok(css.includes('body:not(.wizard-mode){background:#f4f4f1'));assert.ok(css.includes('.preview-wrap{aspect-ratio:16/9;max-height:48vh'));assert.ok(css.includes('grid-template-areas:"rail center inspector" "timeline timeline timeline"'));});
 
-check('YouTube連結嵌入與字幕抓取不假裝下載',()=>{
-  assert.equal(parseYouTubeId('https://youtu.be/dQw4w9WgXcQ'),'dQw4w9WgXcQ');
-  assert.equal(parseYouTubeId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3'),'dQw4w9WgXcQ');
-  assert.equal(parseYouTubeId('hello'),null);
-  const r=assistantReply('可以貼YouTube連結嗎',[],0,{block:'caption'});
-  assert.match(r.text,/嵌入預覽/); assert.match(r.text,/上傳/);
+check('首頁不放YouTube連結只留上傳',()=>{
   const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
   const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
-  const worker=readFileSync(new URL('./worker/src/index.js',import.meta.url),'utf8');
-  assert.ok(html.includes('youtube-url')); assert.ok(app.includes('youtube-nocookie.com/embed'));
-  assert.ok(app.includes("cloudFetch('/youtube'")); assert.ok(worker.includes("url.pathname === '/youtube'"));
-  assert.ok(worker.includes('youtube-blocked'));
+  const lib=readFileSync(new URL('./lib.js',import.meta.url),'utf8');
+  assert.ok(!/youtube|youtu\.be/i.test(html+app+lib));
+  assert.ok(html.includes('選影片')||html.includes('放影片'));
+  const r=assistantReply('怎麼操作',[],0,{block:'caption'});
+  assert.ok(!/youtube/i.test(r.text));
 });

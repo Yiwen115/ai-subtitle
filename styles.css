@@ -553,9 +553,6 @@ body:not(.wizard-mode) .steps a{color:#666} body:not(.wizard-mode) .steps a[aria
 .timeline-body{padding:0 12px 10px}#waveform{height:84px;background:#fafafa}
 @media(max-width:900px){.editor{height:auto;display:flex;flex-direction:column}.preview-wrap{max-height:42vh}.cue-list{max-height:42vh}.panel-right{overflow:visible;border-left:0}}
 
-.youtube-row{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:10px}
-.youtube-row input{margin:0;background:#fff;color:#111;border:1px solid #bbb;min-height:48px}
-.youtube-row button{background:#111;color:#ffd21f;border-color:#111;font-weight:900}
 
 /* 剪輯軟體版面，概念參考OpenReel（MIT）與ComeCut（AGPL），只借配置未複製程式碼，左圖示欄、中預覽、右檢查器、底多軌、頂匯出 */
 body:not(.wizard-mode) .steps{display:none}

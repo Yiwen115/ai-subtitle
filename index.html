@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1505">
-<link rel="modulepreload" href="lib.js?v=20261231-1505">
+<link rel="stylesheet" href="styles.css?v=20261231-1520">
+<link rel="modulepreload" href="lib.js?v=20261231-1520">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -151,7 +151,7 @@
       <input id="file-input" class="visually-hidden" type="file" accept="video/*,audio/*" multiple>
       <label class="drop-btn" for="file-input">選影片</label>
       <label class="drop-btn secondary" for="import-input">匯入字幕</label>
-      <input id="import-input" class="visually-hidden" type="file" accept=".srt,.txt">
+      <input id="import-input" class="visually-hidden" type="file" accept=".srt,.vtt,.ass,.ssa,.txt">
       <div id="file-queue" class="file-queue"></div>
       <p id="file-info" class="note"></p>
             <div id="part-list" class="part-list" aria-label="分段"></div>
@@ -322,17 +322,26 @@
               <button id="btn-export-th-srt" disabled>中泰SRT</button>
               <button id="btn-export-original-srt" disabled>原話SRT</button>
               <button id="btn-export-vtt" disabled>VTT</button>
+              <button id="btn-export-ass" disabled>ASS</button>
               <button id="btn-export-txt" disabled>TXT</button>
             </div>
             <div id="export-list" class="stack"></div>
             <div class="burn-box">
               <p class="field-label">字幕樣式</p>
               <div class="burn-controls">
+                <label>預設<select id="sub-preset"><option value="clean" selected>乾淨白字</option><option value="yellow">字幕黃</option></select></label>
                 <label>字大小<input id="sub-size" type="range" min="18" max="56" step="2" value="30"></label>
                 <label>位置<select id="sub-position"><option value="bottom" selected>下</option><option value="middle">中</option><option value="top">上</option></select></label>
                 <label>顏色<select id="sub-color"><option value="white" selected>白</option><option value="yellow">黃</option><option value="black">黑</option></select></label>
                 <label class="check-label"><input id="sub-no-punct" type="checkbox" checked>無標點</label>
               </div>
+              <p class="field-label">字幕同步</p>
+              <div class="burn-controls">
+                <label>平移秒<input id="sync-offset" type="number" step="0.1" value="0"></label>
+                <button id="btn-sync-shift" type="button">套用平移</button>
+                <button id="btn-sync-auto" type="button">自動對齊聲音</button>
+              </div>
+              <p id="sync-status" class="note" role="status"></p>
               <div class="stack">
                 <button id="btn-export-video" class="primary" disabled>匯出影片</button>
                 <button id="btn-cancel-video" disabled>取消</button>
@@ -364,6 +373,6 @@
     </details>
 </main>
 
-<script type="module" src="app.js?v=20261231-1505"></script>
+<script type="module" src="app.js?v=20261231-1520"></script>
 </body>
 </html>

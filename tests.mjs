@@ -19,6 +19,7 @@ import {
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, normalizeBrandKit, introImagePrompt, titleCardFrame, thumbnailTitle, summarizeCues, transcriptParagraphs,
+  shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
 } from './lib.js';
 
 let passed = 0;
@@ -1012,8 +1013,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1505'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1505"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1520'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1520"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1133,4 +1134,61 @@ check('AI片頭片尾生圖備案與品牌套件封面摘要逐字稿',()=>{
   assert.ok(worker.includes('@cf/black-forest-labs/flux-1-schnell') && worker.includes("'/intro-image'"));
   const readme=readFileSync(new URL('./README.md',import.meta.url),'utf8');
   assert.ok(readme.includes('HyperFrames') && readme.includes('只借概念'));
+});
+
+check('字幕同步平移與自動對齊估計',()=>{
+  const cues=[{start:2,end:4,text:'第一句'},{start:6,end:9,text:'第二句'}];
+  assert.deepEqual(shiftCues(cues,1.5).map(c=>[c.start,c.end]),[[3.5,5.5],[7.5,10.5]]);
+  assert.deepEqual(shiftCues(cues,-3).map(c=>[c.start,c.end]),[[0,1],[3,6]],'負平移夾0');
+  assert.equal(shiftCues(cues,-10).length,0,'全移到0以前丟棄');
+  const late=shiftCues(cues,2);
+  const est=estimateSyncOffset(cues,late);
+  assert.equal(est.offsetSeconds,-2,'晚2秒的字幕要往前移2秒');
+  assert.ok(est.confidence>0.5);
+  // 合成聲音，2到4秒與6到9秒有聲，字幕晚1秒
+  const samples=new Float32Array(16000*12);
+  for(let i=16000*2;i<16000*4;i++)samples[i]=0.5;
+  for(let i=16000*6;i<16000*9;i++)samples[i]=0.5;
+  const fromAudio=estimateSyncOffsetFromSamples(shiftCues(cues,1),samples,16000);
+  assert.equal(fromAudio.offsetSeconds,-1,'用聲音能量估計平移');
+  const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  for(const id of ['sync-offset','btn-sync-shift','btn-sync-auto','sync-status'])assert.ok(html.includes(`id="${id}"`),id);
+  assert.ok(app.includes('estimateSyncOffsetFromSamples(state.cues, state.audioData, 16000)'));
+  assert.ok(app.includes("pushUndo(label)"),'平移可復原');
+});
+check('ASS匯出與格式轉換匯入',()=>{
+  const cues=[{start:1.25,end:3.5,text:'水下文化資產很重要'},{start:3661,end:3663,text:'第二句，測試'}];
+  const ass=cuesToAss(cues,'yellow');
+  assert.match(ass,/\[V4\+ Styles\]/); assert.match(ass,/Dialogue: 0,0:00:01\.25,0:00:03\.50,Default/);
+  assert.match(ass,/1:01:01\.00/,'ASS時間格式');
+  assert.ok(ass.includes('&H001FD2FF'),'字幕黃ffd21f轉ASS BGR');
+  assert.ok(!ass.includes('。'),'ASS套無標點');
+  const dl=assDownload(cues,'2-2.mp4','clean');
+  assert.equal(dl.filename,'2-2-字幕.ass'); assert.ok(dl.text.startsWith('\ufeff'),'UTF-8 with BOM');
+  for(const fmt of ['srt','vtt','ass','txt']){
+    const out=convertSubtitleFormat(cues,fmt,'clean');
+    assert.equal(out.ext,fmt); assert.ok(out.text.includes('水下文化資產'));
+  }
+  const parsed=parseAss(ass);
+  assert.equal(parsed.length,2); assert.equal(parsed[0].start,1.25);
+  assert.equal(parseSubtitleFile(ass,'x.ass').length,2);
+  assert.equal(parseSubtitleFile(convertSubtitleFormat(cues,'vtt').text,'x.vtt').length,2,'VTT匯入');
+  const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
+  assert.ok(html.includes('id="btn-export-ass"')); assert.ok(html.includes('.ass'));
+});
+check('字幕樣式預設乾淨與字幕黃',()=>{
+  assert.equal(SUBTITLE_STYLE_PRESETS.clean.fill,'#ffffff');
+  assert.equal(SUBTITLE_STYLE_PRESETS.yellow.fill,'#ffd21f');
+  const clean=normalizeSubtitleStyle({preset:'clean'});
+  assert.equal(clean.color,'white'); assert.equal(clean.background,'transparent'); assert.equal(clean.bold,false);
+  const yellow=normalizeSubtitleStyle({preset:'yellow'});
+  assert.equal(yellow.color,'yellow'); assert.equal(yellow.fill,'#ffd21f');
+  assert.equal(yellow.background,'#111111'); assert.equal(yellow.bold,true); assert.ok(yellow.size>clean.size);
+  assert.equal(subtitleStylePreset('不存在').preset,'clean','未知預設退回乾淨');
+  assert.equal(normalizeSubtitleStyle({preset:'yellow',color:'white'}).fill,'#ffffff','手動改色蓋過預設');
+  const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
+  assert.ok(html.includes('id="sub-preset"')&&html.includes('乾淨白字')&&html.includes('字幕黃'));
+  const readme=readFileSync(new URL('./README.md',import.meta.url),'utf8');
+  for(const s of ['ffsubsync','SubtitleEdit','VideoCaptioner','auto-subs','只借概念'])assert.ok(readme.includes(s),s);
 });

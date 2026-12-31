@@ -88,6 +88,74 @@ export function cuesToTxt(cues, withTime = true) {
     .join('\n') + '\n';
 }
 
+
+// ---------- 格式轉換（概念參考SubtitleEdit的多格式匯入匯出，只借概念未複製程式碼） ----------
+export function formatAssTime(sec) {
+  if (!isFinite(sec) || sec < 0) sec = 0;
+  const cs = Math.round(sec * 100);
+  const h = Math.floor(cs / 360000);
+  const m = Math.floor((cs % 360000) / 6000);
+  const s = Math.floor((cs % 6000) / 100);
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
+}
+function assColor(hex, alpha = '00') {
+  const m = String(hex || '#ffffff').match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return `&H${alpha}FFFFFF`;
+  const [r, g, b] = [0, 2, 4].map((i) => m[1].slice(i, i + 2).toUpperCase());
+  return `&H${alpha}${b}${g}${r}`;
+}
+export function cuesToAss(cues, style = {}) {
+  const st = normalizeSubtitleStyle(typeof style === 'string' ? { preset: style } : style);
+  const alignment = st.position === 'top' ? 8 : st.position === 'middle' ? 5 : 2;
+  const back = st.background && st.background !== 'transparent' ? assColor(st.background, '40') : '&H00000000';
+  const borderStyle = st.background && st.background !== 'transparent' ? 3 : 1;
+  const lines = [
+    '[Script Info]', 'Title: AI字幕', 'ScriptType: v4.00+', 'PlayResX: 1920', 'PlayResY: 1080', 'WrapStyle: 0', '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: Default,Noto Sans TC,${Math.round(st.size * 1.6)},${assColor(st.fill)},${assColor(st.fill)},${assColor(st.outline)},${back},${st.bold ? -1 : 0},0,0,0,100,100,0,0,${borderStyle},3,1,${alignment},40,40,48,1`,
+    '', '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ];
+  for (const c of cues || []) {
+    if (!c.text?.trim()) continue;
+    const text = wrapChineseText(subtitleDisplayText(c.text, st)).replace(/\n/g, '\\N').replace(/[{}]/g, '');
+    lines.push(`Dialogue: 0,${formatAssTime(c.start)},${formatAssTime(Math.max(c.end, c.start + 0.1))},Default,,0,0,0,,${text}`);
+  }
+  return lines.join('\n') + '\n';
+}
+export function assDownload(cues, fileName = '字幕', style = {}) {
+  const base = String(fileName).replace(/\.[^.]+$/, '');
+  return { filename: `${base}-字幕.ass`, text: '\ufeff' + cuesToAss(cues, style), mime: 'text/plain;charset=utf-8' };
+}
+export function convertSubtitleFormat(cues, format = 'srt', style = {}) {
+  const fmt = String(format).toLowerCase();
+  if (fmt === 'ass') return { format: 'ass', ext: 'ass', mime: 'text/plain;charset=utf-8', text: '\ufeff' + cuesToAss(cues, style) };
+  if (fmt === 'vtt') return { format: 'vtt', ext: 'vtt', mime: 'text/vtt;charset=utf-8', text: '\ufeff' + cuesToVtt(cues) };
+  if (fmt === 'txt') return { format: 'txt', ext: 'txt', mime: 'text/plain;charset=utf-8', text: '\ufeff' + cuesToTxt(cues) };
+  return { format: 'srt', ext: 'srt', mime: 'text/plain;charset=utf-8', text: '\ufeff' + cuesToSrt(cues) };
+}
+export function parseAss(text) {
+  const cues = [];
+  for (const line of String(text || '').replace(/^\ufeff/, '').split(/\r?\n/)) {
+    if (!/^Dialogue:/i.test(line.trim())) continue;
+    const parts = line.trim().slice(line.indexOf(':') + 1).split(',');
+    if (parts.length < 10) continue;
+    const start = parseClock(parts[1].trim());
+    const end = parseClock(parts[2].trim());
+    const body = parts.slice(9).join(',').replace(/\\N/gi, ' ').replace(/\{[^}]*\}/g, '');
+    if (start == null || !body.trim()) continue;
+    cues.push({ id: uid(), start, end: end == null ? start + 3 : Math.max(end, start + 0.1), text: cleanCueText(body) });
+  }
+  return cues.sort((a, b) => a.start - b.start);
+}
+export function parseSubtitleFile(text, fileName = '') {
+  const name = String(fileName).toLowerCase();
+  if (name.endsWith('.ass') || name.endsWith('.ssa') || /\[Events\]/i.test(text)) return parseAss(text);
+  if (name.endsWith('.srt') || name.endsWith('.vtt') || /-->/.test(text)) return parseSrt(text);
+  return parseTxtTranscript(text);
+}
+
 export function parseSrt(text) {
   const cues = [];
   const blocks = String(text || '').replace(/^\ufeff/, '').trim().split(/\n\s*\n/);
@@ -1841,20 +1909,30 @@ export const SUBTITLE_COLORS = {
   yellow: { fill: '#ffe45c', outline: '#000000' },
   black: { fill: '#111111', outline: '#ffffff' },
 };
+// 樣式預設（概念參考auto-subs的字幕樣式預設，只借概念未複製程式碼）
+export const SUBTITLE_STYLE_PRESETS = {
+  clean: { label: '乾淨白字', size: 30, position: 'bottom', color: 'white', fill: '#ffffff', outline: '#000000', background: 'transparent', bold: false, noPunctuation: true },
+  yellow: { label: '字幕黃', size: 34, position: 'bottom', color: 'yellow', fill: '#ffd21f', outline: '#111111', background: '#111111', bold: true, noPunctuation: true },
+};
+export function subtitleStylePreset(name) {
+  return { ...(SUBTITLE_STYLE_PRESETS[name] || SUBTITLE_STYLE_PRESETS.clean), preset: SUBTITLE_STYLE_PRESETS[name] ? name : 'clean' };
+}
 export function normalizeSubtitleStyle(style = {}) {
-  const size = Math.min(64, Math.max(14, Number(style.size) || 28));
-  const position = ['top', 'middle', 'bottom'].includes(style.position) ? style.position : 'bottom';
-  const color = SUBTITLE_COLORS[style.color] ? style.color : 'white';
+  const preset = SUBTITLE_STYLE_PRESETS[style.preset] ? style.preset : null;
+  const base = preset ? SUBTITLE_STYLE_PRESETS[preset] : {};
+  const size = Math.min(64, Math.max(14, Number(style.size) || base.size || 28));
+  const position = ['top', 'middle', 'bottom'].includes(style.position) ? style.position : (base.position || 'bottom');
+  const color = SUBTITLE_COLORS[style.color] ? style.color : (base.color || 'white');
   return {
-    size, position, color,
-    fill: SUBTITLE_COLORS[color].fill,
-    outline: SUBTITLE_COLORS[color].outline,
-    noPunctuation: style.noPunctuation !== false,
-    // 位置換算成畫面高度比例（字幕中心）
+    preset, size, position, color,
+    fill: style.fill || (preset && color === base.color ? base.fill : SUBTITLE_COLORS[color].fill),
+    outline: style.outline || (preset && color === base.color ? base.outline : SUBTITLE_COLORS[color].outline),
+    background: style.background || base.background || 'transparent',
+    bold: style.bold ?? base.bold ?? false,
+    noPunctuation: style.noPunctuation !== undefined ? style.noPunctuation !== false : base.noPunctuation !== false,
     yRatio: position === 'top' ? 0.1 : position === 'middle' ? 0.5 : 0.9,
   };
 }
-
 export function stripSubtitlePunctuation(text) {
   return cleanCueText(text).replace(/[，。、；：！？,.!?;:…「」『』（）()]/g, '').replace(/\s+/g, ' ').trim();
 }
@@ -2212,6 +2290,73 @@ export function normalizeIntroOutro(input = {}) {
 export function offsetCues(cues, offsetSeconds) {
   const offset = Math.max(0, Number(offsetSeconds) || 0);
   return (cues || []).map((c) => ({ ...c, start: c.start + offset, end: c.end + offset }));
+}
+
+// ---------- 字幕同步（概念參考ffsubsync以語音活動對齊、VideoCaptioner切分流程，只借概念未複製程式碼） ----------
+// 整體平移，可正可負，負值夾在0，完全移到0以前的句子丟棄
+export function shiftCues(cues, offsetSeconds) {
+  const offset = Number(offsetSeconds) || 0;
+  return (cues || [])
+    .map((c) => ({ ...c, start: c.start + offset, end: c.end + offset }))
+    .filter((c) => c.end > 0)
+    .map((c) => ({ ...c, start: Math.max(0, c.start), end: Math.max(Math.max(0, c.start) + 0.1, c.end) }));
+}
+function speechActivity(cues, step, length) {
+  const act = new Float32Array(length);
+  for (const c of cues || []) {
+    const a = Math.max(0, Math.floor(c.start / step));
+    const b = Math.min(length - 1, Math.ceil(c.end / step));
+    for (let i = a; i <= b; i++) act[i] = 1;
+  }
+  return act;
+}
+function bestActivityOffset(reference, target, step, maxOffset) {
+  const maxShift = Math.round(maxOffset / step);
+  let best = { shift: 0, score: -Infinity };
+  for (let shift = -maxShift; shift <= maxShift; shift++) {
+    let score = 0;
+    for (let i = 0; i < target.length; i++) {
+      const j = i + shift;
+      const ref = j >= 0 && j < reference.length ? reference[j] : 0;
+      if (target[i] && ref) score += 1;
+      else if (target[i]) score -= 0.5;
+      // 基準比字幕長是正常的，基準多出的語音不扣分，不然會把字幕推到沒聲音的地方
+    }
+    if (score > best.score || (score === best.score && Math.abs(shift) < Math.abs(best.shift))) best = { shift, score };
+  }
+  return best;
+}
+// 估計要套用到target的平移秒數，讓它對齊reference字幕的語音活動
+export function estimateSyncOffset(referenceCues, targetCues, options = {}) {
+  const step = options.step || 0.1;
+  const maxOffset = options.maxOffset ?? 30;
+  const end = Math.max(0, ...(referenceCues || []).map((c) => c.end), ...(targetCues || []).map((c) => c.end));
+  const length = Math.ceil(end / step) + Math.round(maxOffset / step) + 1;
+  const best = bestActivityOffset(speechActivity(referenceCues, step, length), speechActivity(targetCues, step, length), step, maxOffset);
+  const targetSpeech = Math.max(1, speechActivity(targetCues, step, length).reduce((a, b) => a + b, 0));
+  return { offsetSeconds: Math.round(best.shift * step * 10) / 10, score: best.score, confidence: Math.max(0, Math.min(1, best.score / targetSpeech)) };
+}
+// ffsubsync概念，拿影片聲音能量當基準，估計字幕要平移幾秒
+export function estimateSyncOffsetFromSamples(cues, samples, sampleRate = 16000, options = {}) {
+  const step = options.step || 0.1;
+  const maxOffset = options.maxOffset ?? 30;
+  const frame = Math.max(1, Math.round(sampleRate * step));
+  const frames = Math.floor((samples?.length || 0) / frame);
+  if (!frames || !cues?.length) return { offsetSeconds: 0, score: 0, confidence: 0 };
+  const rms = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    let sum = 0;
+    for (let j = i * frame; j < (i + 1) * frame; j++) sum += samples[j] * samples[j];
+    rms[i] = Math.sqrt(sum / frame);
+  }
+  const sorted = [...rms].sort((a, b) => a - b);
+  const threshold = (sorted[sorted.length - 1] || 0) * 0.15; // 以峰值比例判語音，避免安靜段少時門檻被語音本身拉高
+  const reference = rms.map((v) => (v > threshold ? 1 : 0));
+  const length = Math.max(frames, Math.ceil(Math.max(...cues.map((c) => c.end)) / step)) + Math.round(maxOffset / step) + 1;
+  const refFull = new Float32Array(length); refFull.set(reference);
+  const best = bestActivityOffset(refFull, speechActivity(cues, step, length), step, maxOffset);
+  const targetSpeech = Math.max(1, speechActivity(cues, step, length).reduce((a, b) => a + b, 0));
+  return { offsetSeconds: Math.round(best.shift * step * 10) / 10, score: best.score, confidence: Math.max(0, Math.min(1, best.score / targetSpeech)) };
 }
 // 規則萃取產生片頭片尾：只用檔名與逐字稿原句截短，不編造事實
 export function ruleBasedIntroOutro(cues, fileName = '', partIndex = 1, partCount = 1) {

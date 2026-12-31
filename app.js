@@ -1,6 +1,7 @@
 import {
   uid, cleanCueText, basicSimplifiedToTraditional, formatClock, parseClock,
-  cuesToSrt, cuesToVtt, cuesToTxt, parseSrt, parseTxtTranscript,
+  cuesToSrt, cuesToVtt, cuesToTxt, cuesToAss, assDownload, convertSubtitleFormat, parseSrt, parseAss, parseSubtitleFile, parseTxtTranscript,
+  shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
   normalizeCues, parseGlossary, highlightSegments,
   fillerPreview, cleanFillersFromText, detectIssues, ISSUE_CATEGORY_LABELS,
   DEFAULT_DELETE_WORDS, parseUserRules, userRulesPreview, applyUserRules,
@@ -16,7 +17,7 @@ import {
   normalizeBrandKit, introImagePrompt, titleCardFrame, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply,
-} from './lib.js?v=20261231-1505';
+} from './lib.js?v=20261231-1520';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -36,7 +37,8 @@ const els = {
   exportNote: $('export-note'), exportList: $('export-list'),
   cloudUrl: $('cloud-url-input'), btnSaveCloud: $('btn-save-cloud'), cloudStatus: $('cloud-status'),
   waveform: $('waveform'), waveWindow: $('wave-window'), waveTime: $('wave-time'),
-  subSize: $('sub-size'), subPosition: $('sub-position'), subColor: $('sub-color'), subNoPunct: $('sub-no-punct'),
+  subSize: $('sub-size'), subPosition: $('sub-position'), subColor: $('sub-color'), subNoPunct: $('sub-no-punct'), subPreset: $('sub-preset'),
+  syncOffset: $('sync-offset'), btnSyncShift: $('btn-sync-shift'), btnSyncAuto: $('btn-sync-auto'), syncStatus: $('sync-status'),
   btnExportVideo: $('btn-export-video'), btnCancelVideo: $('btn-cancel-video'),
   videoExportStatus: $('video-export-status'), videoExportResult: $('video-export-result'),
   partList: $('part-list'), partExportList: $('part-export-list'),
@@ -149,6 +151,7 @@ function convertAllTraditional() {
 
 function subtitleStyle() {
   return normalizeSubtitleStyle({
+    preset: els.subPreset?.value,
     size: Number(els.subSize?.value), position: els.subPosition?.value,
     color: els.subColor?.value, noPunctuation: els.subNoPunct?.checked,
   });
@@ -156,12 +159,14 @@ function subtitleStyle() {
 function applyOverlayStyle() {
   const st = subtitleStyle();
   els.overlay.style.color = st.fill;
+  els.overlay.style.fontWeight = st.bold ? '700' : '';
+  els.overlay.style.background = st.background && st.background !== 'transparent' ? st.background : '';
   els.overlay.style.fontSize = `${Math.round(st.size * 0.8)}px`;
   els.overlay.style.textShadow = `0 1px 3px ${st.outline}, 0 0 8px ${st.outline}, -1px 0 0 ${st.outline}, 1px 0 0 ${st.outline}`;
   els.overlay.style.top = st.position === 'top' ? '6%' : st.position === 'middle' ? '46%' : '';
   els.overlay.style.bottom = st.position === 'bottom' ? '7%' : '';
   try { localStorage.setItem('ai-subtitle:sub-style', JSON.stringify({
-    size: els.subSize.value, position: els.subPosition.value,
+    preset: els.subPreset?.value, size: els.subSize.value, position: els.subPosition.value,
     color: els.subColor.value, noPunct: els.subNoPunct.checked,
   })); } catch {}
   state.lastOverlayText = null;
@@ -170,6 +175,7 @@ function applyOverlayStyle() {
 try {
   const savedStyle = JSON.parse(localStorage.getItem('ai-subtitle:sub-style') || 'null');
   if (savedStyle) {
+    if (savedStyle.preset && els.subPreset) els.subPreset.value = savedStyle.preset;
     if (savedStyle.size) els.subSize.value = savedStyle.size;
     if (savedStyle.position) els.subPosition.value = savedStyle.position;
     if (savedStyle.color) els.subColor.value = savedStyle.color;
@@ -180,6 +186,12 @@ for (const input of [els.subSize, els.subPosition, els.subColor, els.subNoPunct]
   input.addEventListener('input', applyOverlayStyle);
   input.addEventListener('change', applyOverlayStyle);
 }
+els.subPreset?.addEventListener('change', () => {
+  const preset = subtitleStylePreset(els.subPreset.value);
+  els.subSize.value = preset.size; els.subPosition.value = preset.position;
+  els.subColor.value = preset.color; els.subNoPunct.checked = preset.noPunctuation;
+  applyOverlayStyle();
+});
 
 // ---------- 自動存檔 ----------
 function storageKey() {
@@ -1886,7 +1898,7 @@ els.importInput.addEventListener('change', async () => {
   if (!file) return;
   const text = await file.text();
   pushUndo('匯入');
-  const parsed = file.name.toLowerCase().endsWith('.srt') ? parseSrt(text) : parseTxtTranscript(text);
+  const parsed = parseSubtitleFile(text, file.name);
   state.originalCues = JSON.parse(JSON.stringify(parsed));
   state.cues = naturalSegmentCues(parsed, glossary());
   state.preTrimCues = [];
@@ -1946,6 +1958,9 @@ function renderCues() {
   }
   $('btn-export-original-srt').disabled = !(has || state.preTrimCues.length || state.originalCues.length);
   $('btn-export-vtt').disabled = !has;
+  const assBtn = $('btn-export-ass'); if (assBtn) assBtn.disabled = !has;
+  if (els.btnSyncShift) els.btnSyncShift.disabled = !has;
+  if (els.btnSyncAuto) els.btnSyncAuto.disabled = !has;
   $('btn-export-txt').disabled = !has;
   els.btnExportVideo.disabled = !state.currentFile || state.exportingVideo || (exportPlan().burnSubtitles && !has);
   if (!has) {
@@ -2490,6 +2505,38 @@ $('btn-export-vtt').addEventListener('click', () => {
 $('btn-export-txt').addEventListener('click', () => {
   convertAllTraditional();
   download(new Blob(['\ufeff' + cuesToTxt(state.cues)], { type: 'text/plain;charset=utf-8' }), `${baseName()}-逐字稿.txt`);
+});
+$('btn-export-ass')?.addEventListener('click', () => {
+  convertAllTraditional();
+  const file = assDownload(state.cues, state.currentFile?.name || state.importedName || '字幕', subtitleStyle());
+  download(new Blob([file.text], { type: file.mime }), file.filename);
+  els.exportNote.textContent = `已下載ASS，${state.cues.length}句，樣式${SUBTITLE_STYLE_PRESETS[subtitleStyle().preset || 'clean'].label}`;
+});
+function applySyncShift(offset, label) {
+  if (!state.cues.length || !offset) { if (els.syncStatus) els.syncStatus.textContent = offset ? '先產生或匯入字幕' : '平移0秒，不用改'; return; }
+  pushUndo(label);
+  state.cues = shiftCues(state.cues, offset);
+  if (els.syncStatus) els.syncStatus.textContent = `已平移${offset > 0 ? '+' : ''}${offset.toFixed(1)}秒，${state.cues.length}句，可復原`;
+  renderAll(); autosave();
+}
+els.btnSyncShift?.addEventListener('click', () => applySyncShift(Number(els.syncOffset?.value) || 0, '字幕平移'));
+els.btnSyncAuto?.addEventListener('click', async () => {
+  if (!state.cues.length) { els.syncStatus.textContent = '先產生或匯入字幕'; return; }
+  if (!state.currentFile) { els.syncStatus.textContent = '先選影片，才能用聲音自動對齊，也可手動平移'; return; }
+  els.syncStatus.textContent = '分析聲音中';
+  try {
+    if (!state.audioData) {
+      const { data } = await decodeAudio(state.currentFile);
+      state.audioData = data;
+    }
+    const result = estimateSyncOffsetFromSamples(state.cues, state.audioData, 16000);
+    if (els.syncOffset) els.syncOffset.value = result.offsetSeconds;
+    if (!result.offsetSeconds) { els.syncStatus.textContent = '字幕跟聲音已經對齊，不用平移'; return; }
+    applySyncShift(result.offsetSeconds, '自動對齊');
+    els.syncStatus.textContent += `，信心${Math.round(result.confidence * 100)}%，不對可復原再手動平移`;
+  } catch (err) {
+    els.syncStatus.textContent = `自動對齊失敗，${err.message || err}，可手動平移`;
+  }
 });
 
 

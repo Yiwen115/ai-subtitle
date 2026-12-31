@@ -2667,59 +2667,336 @@ export function scanPageState(context = {}) {
     busy: Boolean(context.busy),
     exportMode: context.exportMode || 'together',
     trimSilences: context.trimSilences !== false,
+    fileName: context.fileName || '',
+    duration: Number(context.duration) || 0,
+    introEnabled: context.introEnabled !== false,
+    hasIntroImage: Boolean(context.hasIntroImage),
+    assets: {
+      image: Boolean(context.assets?.image), music: Boolean(context.assets?.music),
+      clips: Number(context.assets?.clips) || 0,
+    },
+    issueCount: Number(context.issueCount) || 0,
+    chapterCount: Number(context.chapterCount) || 0,
+    progress: context.progress || '',
+    editorOpen: Boolean(context.editorOpen),
+    tab: context.tab || '',
+    lastTopic: context.lastTopic || '',
+    history: Array.isArray(context.history) ? context.history.slice(-8) : [],
   };
 }
+
+// 威力導演MCP：網站本身不能控制使用者電腦上的本機程式，
+// 要在裝有威力導演的Windows電腦另外安裝PowerDirector MCP server，
+// 再由支援MCP的AI工具連過去，本站只產生可帶過去的指令檔
+export function powerDirectorMcpGuide() {
+  return [
+    '先講清楚，網站不能直接控制妳電腦裡的威力導演，瀏覽器沒有權限碰本機程式',
+    '想讓AI真的操作威力導演，要在裝有威力導演的那台Windows電腦另外安裝PowerDirector MCP server，社群版目前以Windows x64為主，安裝前先確認妳的威力導演版本與它支不支援',
+    '裝好後在支援MCP的AI工具裡把這個server加進設定，啟動指令與路徑照該server的說明填，本站不亂給來路不明的安裝指令',
+    '連上之後，把本站匯出的乾淨影片與SRT交給它，或直接下載下面的MCP指令檔貼給那個AI工具，照指令檔的規格匯入、對時間、輸出',
+    '沒裝MCP也沒關係，用分開模式匯出乾淨MP4加SRT，自己匯入威力導演一樣能剪',
+  ].join('\n');
+}
+export function powerDirectorMcpInstructionFile(options = {}) {
+  const base = String(options.fileName || '影片').replace(/\.[^.]+$/, '') || '影片';
+  const cut = Number(options.cut) > 0 ? formatClock(options.cut) : '用本站推薦切點';
+  const mode = options.exportMode === 'separate' ? '分開模式，乾淨影片不燒字幕，SRT另外匯入' : '一起模式，字幕已燒進影片，不要再匯入SRT避免重複';
+  const lines = [
+    `# 威力導演MCP指令檔，${base}`,
+    '',
+    '這份檔案是給支援MCP的AI工具看的，請在已安裝PowerDirector MCP server的Windows電腦上執行',
+    'AI字幕網站本身不能直接控制威力導演，以下步驟由MCP工具在該電腦上完成',
+    '',
+    '## 先確認',
+    '- 確認威力導演已安裝，版本與PowerDirector MCP server支援的版本相符',
+    '- 確認MCP server已啟動，AI工具能列出它提供的工具，列不出來就先停下回報，不要假裝已連上',
+    '- 啟動指令與路徑照該server官方或專案說明填，範本如下，括號處換成實際值',
+    '',
+    '```json',
+    '{',
+    '  "mcpServers": {',
+    '    "powerdirector": {',
+    '      "command": "<MCP server執行檔或啟動指令>",',
+    '      "args": ["<照server說明填的參數>"]',
+    '    }',
+    '  }',
+    '}',
+    '```',
+    '',
+    '## 要做的事',
+    `1 匯入本站匯出的影片，規格MP4 H.264 1920×1080 29.97fps 8000Kbps，檔名以${base}開頭`,
+    `2 匯出模式，${mode}`,
+    '3 需要字幕軌時，從威力導演字幕工房匯入本站的SRT，UTF-8 with BOM，中文強制繁體',
+    '4 VTT或ASS若該版本匯不進去，先回本站轉成SRT再匯入，ASS的樣式可能不會保留',
+    `5 切上下集切點${cut}，中英泰照同一個切點，下集字幕時間從00:00開始`,
+    '6 檢查第一句與最後一句字幕和聲音對齊，字幕不要閃爍，空檔短時上一句留到下一句',
+    '7 輸出MP4 H.264 1920×1080 29.97fps 8000Kbps，有NVIDIA顯卡可用NVENC硬體編碼，立體聲',
+    '8 輸出後回報實際完成的步驟與檔案路徑，沒做到的要明講，不要假裝完成',
+    '',
+    '## 邊界',
+    '- 不要上傳到訊連雲端，除非使用者另外同意',
+    '- 不要改字幕文字內容，發現疑似口誤或專有名詞問題先列出來問使用者',
+    '- 免費工具優先，遇到要付費的步驟先停下說明',
+  ];
+  return { filename: `${base}-威力導演MCP指令檔.md`, text: '\ufeff' + lines.join('\n') + '\n' };
+}
+
+export const ASSISTANT_TOPICS = [
+  'split', 'ai-edit', 'asr', 'translation', 'intro', 'assets', 'export',
+  'sync', 'proof', 'issues', 'chapters', 'style', 'powerdirector',
+  'powerdirector-mcp', 'troubleshoot', 'privacy', 'layout',
+];
+
 export function assistantReply(question, cues, duration = 0, context = {}) {
   const q = String(question || '').trim();
   const state = scanPageState(context);
   const rec = state.recommendation || recommendCut(cues, duration, context);
-  const isSlice = ['slice','subtitle','both'].includes(state.block);
+  const totalDur = Math.max(Number(duration) || 0, state.duration, rec?.total || 0);
+  const isSlice = ['slice', 'subtitle', 'both'].includes(state.block);
   const blockName = isSlice ? '切片' : state.block ? '上字幕' : '還沒選入口';
   const cutShort = rec ? `推薦切${formatClock(rec.cut)}` : '';
+  const reply = (text, action, topic, actions = [], extra = {}) => ({
+    text, action, topic: topic || action, recommendation: rec, state,
+    actions: actions.slice(0, 4), needsCloud: false, ...extra,
+  });
+  const ask = (label, questionText) => ({ id: 'ask', label, q: questionText });
   const missingActions = () => {
-    const a=[];
-    if (!state.block) a.push({id:'block-caption',label:'上字幕'},{id:'block-slice',label:'切片'});
-    if (state.missing.some(m=>m.includes('字幕'))) a.push({id:'pick-subs',label:'選字幕'});
-    if (state.missing.some(m=>m.includes('影片'))) a.push({id:'pick-video',label:'選影片'});
-    if (state.ready) a.push({id:'finish',label:'直接完成'});
+    const a = [];
+    if (!state.block) a.push({ id: 'block-caption', label: '上字幕' }, { id: 'block-slice', label: '切片' });
+    if (state.missing.some((m) => m.includes('字幕'))) a.push({ id: 'pick-subs', label: '選字幕' });
+    if (state.missing.some((m) => m.includes('影片'))) a.push({ id: 'pick-video', label: '選影片' });
+    if (state.ready) a.push({ id: 'finish', label: '直接完成' });
     return a;
   };
-  const cutActions=()=>[...(rec?[{id:'use-cut',label:`用${formatClock(rec.cut)}切點`,cut:rec.cut}]:[]),{id:'edit-cut',label:'自己改時間'}];
+  const cutActions = () => [...(rec ? [{ id: 'use-cut', label: `用${formatClock(rec.cut)}切點`, cut: rec.cut }] : []), { id: 'edit-cut', label: '自己改時間' }];
+  const openTab = (tab, label) => ({ id: 'open-editor', tab, label });
+  const stateBits = () => {
+    const bits = [blockName, state.hasVideo ? `影片已放${state.fileName ? `，${state.fileName}` : ''}` : '沒影片',
+      `中${state.counts.zh}／英${state.counts.en}／泰${state.counts.th}句`,
+      state.exportMode === 'separate' ? '分開模式' : '一起模式',
+      state.trimSilences ? '剪停頓開' : '剪停頓關',
+      state.introEnabled ? '片頭片尾開' : '片頭片尾關'];
+    if (state.issueCount) bits.push(`確認清單${state.issueCount}項`);
+    return bits;
+  };
+  const nextStep = () => state.busy ? '正在處理，先等它跑完，進度看上方'
+    : state.missing.length ? `下一步先${state.missing[0]}`
+      : isSlice ? '下一步看推薦切點，沒問題就按完成上下集'
+        : '下一步按完成上字幕，或先進編輯檢查字幕';
 
-  if (/^(嗨|hi|hello|哈囉|你好|您好)[!！。\s]*$/i.test(q)) {
-    return { text: state.ready ? `嗨，東西都放好了，可以直接完成，也可以問我切哪裡好` : `嗨，我在，妳現在在「${blockName}」，${state.missing.length?`先${state.missing[0]}`:'放好檔案就能開始'}，不懂就問我怎麼操作`, action:'greet', recommendation:rec, state, actions:[...missingActions(),{id:'ask-how',label:'怎麼操作'}] };
+  if (!q) return reply('妳打字問我就好，例如切哪裡好、片頭怎麼加、威力導演怎麼接', 'empty', 'help',
+    [ask('有哪些功能', '有哪些功能'), ask('怎麼操作', '怎麼操作')]);
+
+  // 明確指令，切在某個時間
+  const cutMatch = q.match(/(?:切在|切點改|改切|設切點|切成上下集在)\s*(\d{1,2})[:：](\d{2})/)
+    || q.match(/(?:切在|切點改|改切|設切點)\s*(\d{1,3})\s*分\s*(\d{1,2})\s*秒/);
+  if (cutMatch) {
+    const cut = Number(cutMatch[1]) * 60 + Number(cutMatch[2]);
+    if (totalDur && (cut < 20 || cut > totalDur - 20)) {
+      return reply(`切${formatClock(cut)}太靠邊了，上集或下集會短到不像一集，建議切在中段${rec ? `，我推薦${formatClock(rec.cut)}` : ''}`, 'cut-out-of-range', 'split', cutActions());
+    }
+    return reply(`好，切點改成${formatClock(cut)}，中英泰照這個切，下集從00:00開始`, 'set-cut', 'split',
+      [{ id: 'use-cut', label: `用${formatClock(cut)}切點`, cut }, { id: 'finish', label: '切並完成' }, ...cutActions()]);
   }
-  if (/怎麼操作|如何操作|怎麼用|使用方法|操作步驟|下一步|然後呢/.test(q)) {
-    const steps = !state.block
-      ? '1先選上字幕或切片，2照畫面放影片或字幕，3看推薦切點，4按完成下載'
-      : isSlice
-        ? `1放中英泰字幕${state.hasSubs?'（已放）':''}，影片可不放，2看我推薦的切點${rec?` ${formatClock(rec.cut)}`:''}，不喜歡就自己改時間，3選字幕燒進影片或分開，4按完成上下集，下集會從00:00開始`
-        : `1放影片${state.hasVideo?'（已放）':''}，2有現成字幕就一起放，沒有我會AI產生繁體字幕，3檢查錯字跟切點，4按完成下載影片和SRT`;
-    return { text: steps, action:'how-to', recommendation:rec, state, actions:[...missingActions(),...(rec&&isSlice?cutActions():[])] };
+  if (/不要剪停頓|保留停頓|別剪停頓|剪停頓關|關掉剪停頓/.test(q)) return reply('好，停頓全部保留，不剪，我已經幫妳關掉了', 'trim-off', 'ai-edit', [{ id: 'trim-on', label: '還是剪停頓' }, ask('AI剪片會剪什麼', 'AI剪片會剪什麼')]);
+  if (/剪停頓|剪掉停頓|去停頓|打開剪停頓/.test(q) && !/什麼|怎麼|會不會|嗎/.test(q)) return reply('好，長停頓會剪掉，兩邊各留0.3秒，我已經幫妳打開了', 'trim-on', 'ai-edit', [{ id: 'trim-off', label: '不要剪停頓' }]);
+  if (/(改|用|切換|設).{0,3}分開模式|影片字幕分開|不要燒字幕|乾淨版/.test(q)) return reply('好，改分開模式，影片是乾淨版不燒字幕，SRT另外下載，我已經切換了', 'separate', 'export', [{ id: 'together', label: '改回燒進影片' }, ask('威力導演怎麼匯入', '威力導演怎麼匯入')]);
+  if (/(改|用|切換|設).{0,3}一起模式|燒進影片|字幕燒進去/.test(q) && !/什麼|怎麼|嗎/.test(q)) return reply('好，改一起模式，字幕燒進影片，另附SRT，我已經切換了', 'together', 'export', [{ id: 'separate', label: '改成分開模式' }]);
+  if (/不要片頭|關掉片頭|片頭關|不用片尾/.test(q)) return reply('好，片頭片尾關掉了，匯出直接從影片開始', 'intro-off', 'intro', [{ id: 'intro-on', label: '還是加片頭' }, openTab('material', '去素材看片頭')]);
+  if (/加片頭|打開片頭|片頭開/.test(q) && !/怎麼|什麼|嗎/.test(q)) return reply('好，片頭片尾打開了，每段開頭2.5秒片頭、結尾2.5秒片尾，標題在素材區可改', 'intro-on', 'intro', [{ id: 'ai-intro', label: 'AI產生片頭' }, { id: 'preview-intro', label: '預覽片頭' }]);
+
+  // 威力導演MCP與直接控制
+  if (/mcp|直接控制|操控威力|控制威力|連接威力|串接威力|幫我操作威力/i.test(q)) {
+    return reply(powerDirectorMcpGuide(), 'powerdirector-mcp', 'powerdirector-mcp',
+      [{ id: 'pd-mcp-download', label: '下載MCP指令檔' }, openTab('export', '去匯出看MCP區'), ask('不用MCP怎麼匯入', '威力導演怎麼匯入SRT')]);
   }
-  if (/現在怎麼了|怎麼了|狀態|卡住|怎麼改|哪裡錯|錯誤|問題/.test(q)) {
-    const bits=[blockName,state.hasVideo?'影片已放':'沒影片',`中${state.counts.zh}／英${state.counts.en}／泰${state.counts.th}句`];
-    if(state.busy) bits.push('處理中，先等一下');
-    else if(state.error) bits.push(`問題是${state.error}`);
-    else if(state.missing.length) bits.push(`還差${state.missing.join('、')}`);
+  // 威力導演一般匯入與規格
+  if (/威力|powerdirector|訊連/i.test(q)) {
+    const lines = [
+      '接威力導演最穩的是SRT，先在本站用分開模式匯出乾淨MP4加SRT',
+      '1在威力導演匯入MP4拖到時間軸，2到字幕工房匯入SRT，UTF-8 with BOM不會亂碼、中文是繁體，3檢查第一句和最後一句有沒有對齊，4在字幕工房改字體大小位置',
+      'VTT和ASS本站也能匯出，但威力導演版本不一定吃，匯不進去就回本站轉SRT，ASS的樣式可能不會保留',
+      '本站影片規格是MP4 H.264 1920×1080 29.97fps 8000Kbps，跟妳威力導演的輸出設定一樣，網站沒辦法直接用NVENC，會用瀏覽器硬體編碼盡量接近，威力導演輸出時再選NVENC就好',
+      '一起模式字幕已經燒進影片，就不要再匯入SRT，不然會疊兩層字幕',
+      '網站不能直接控制威力導演，想讓AI操作它要在Windows電腦另外裝PowerDirector MCP server，問我MCP我再細講',
+    ];
+    return reply(lines.join('\n'), 'powerdirector', 'powerdirector',
+      [{ id: 'separate', label: '改分開模式' }, { id: 'export-srt', label: '下載中文SRT' }, ask('MCP怎麼裝', '威力導演MCP怎麼裝')]);
+  }
+
+  // 疑難排解
+  if (/亂碼/.test(q)) return reply('本站SRT是UTF-8 with BOM，威力導演和摩課師平台讀不會亂碼，中文強制繁體\n如果妳手上的檔打開是亂碼，多半是舊檔編碼不同，把它匯入本站再匯出一次SRT就好', 'troubleshoot', 'troubleshoot',
+    [{ id: 'pick-subs', label: '選字幕' }, { id: 'export-srt', label: '下載中文SRT' }]);
+  if (/簡體|繁體/.test(q) && /出現|變|怎麼|為什麼|保證|會不會|嗎/.test(q)) return reply('輸出不會是簡體，辨識、匯入、預覽、燒字幕和SRT、VTT、ASS、TXT匯出前都強制轉繁體\n如果畫面上看到簡體，先重新整理再看，還在就把那句貼給我，我幫妳看是哪一步漏的', 'troubleshoot', 'troubleshoot', [openTab('proof', '去字幕檢查')]);
+  if (/閃爍|一閃|閃來閃去|跳來跳去/.test(q)) return reply('字幕不會閃，兩句空檔很短時上一句會留到下一句出現才換，短句至少顯示0.8秒，大空檔才留白\n預覽和燒進影片用同一套規則，SRT本身的時間不會被改', 'troubleshoot', 'style', [openTab('export', '去匯出看樣式')]);
+  if (/沒聲音|沒有聲音|靜音了|聲音不見/.test(q)) return reply('先分清楚是哪個沒聲音\n預覽沒聲音，先看影片本身有沒有音軌、瀏覽器有沒有靜音\n匯出影片沒聲音，多半是瀏覽器錄製時原音沒接上，重新匯出一次，匯出時不要切換分頁\n分開模式的乾淨影片一樣有原聲音，只有字幕另外給', 'troubleshoot', 'troubleshoot', [ask('匯出規格是什麼', '匯出規格是什麼')]);
+  if (/黑屏|黑畫面|影片不顯示|看不到影片|預覽空白/.test(q)) return reply('預覽黑屏通常是影片編碼瀏覽器不支援，例如某些HEVC或特殊封裝\n先確認檔案能用播放器打開，再試著換一支MP4 H.264的影片，或先只放字幕切上下集，字幕功能不用影片也能跑', 'troubleshoot', 'troubleshoot',
+    [{ id: 'pick-video', label: '換一支影片' }, { id: 'block-slice', label: '只切字幕' }]);
+  if (/匯出失敗|下載失敗|匯不出|變成webm|為什麼是webm|不是mp4/i.test(q)) return reply('匯出規格預設MP4 H.264 1920×1080 29.97fps 8000Kbps\n瀏覽器不支援MP4 H.264錄製時會改WebM，介面會註明，不是妳操作錯，換Chrome或Edge通常就能出MP4\n匯出是即時錄製，時間約等於剪後影片長度，錄的時候不要切分頁、不要讓電腦睡著', 'troubleshoot', 'export', [openTab('export', '去匯出')]);
+  if (/下載沒反應|沒下載|被擋|只下載一個|少了幾個檔/.test(q)) return reply('一次下載多個檔時，瀏覽器可能會擋下後面的，先允許這個網站多檔下載\n中英泰上下集共6個SRT，少了就再按一次完成，已經下好的不用刪', 'troubleshoot', 'troubleshoot', [{ id: 'finish', label: '再完成一次' }]);
+  if (/額度|免費額度|用完了|要付費|會扣錢|收費/.test(q)) return reply('整站只用免費額度，不綁卡、不會自動扣款\n雲端免費額度用完會停下來並改用本機處理，隔天重置，片頭生圖沒額度就改用暗色剪輯室背景，不假裝生圖成功', 'privacy', 'privacy', [ask('雲端會上傳什麼', '雲端會上傳什麼')]);
+  if (/很慢|太慢|要等多久|卡住|沒反應|跑很久/.test(q)) {
+    const bits = state.busy ? `現在正在處理${state.progress ? `，${state.progress}` : ''}，先不要重按` : '現在沒有在處理';
+    return reply(`${bits}\n長影片會分段辨識並顯示進度，雲端優先、失敗退回本機，本機第一次要下載模型會比較久\n匯出影片是即時錄製，約等於影片長度，這段時間不要切分頁`, 'troubleshoot', 'troubleshoot',
+      [{ id: 'ask-status', label: '現在怎麼了' }]);
+  }
+  if (/連結|網址/.test(q) && /下載|抓|轉|剪|放/.test(q)) return reply('貼連結抓影片這條路走不通，網站抓不到也容易被擋，我不會假裝能下載\n把影片檔下載好再上傳，或只上傳字幕檔，我一樣能切上下集和對照中英泰', 'troubleshoot', 'troubleshoot',
+    [{ id: 'pick-video', label: '選影片' }, { id: 'pick-subs', label: '選字幕' }]);
+
+  // 字幕切上下集與對照分段
+  if (/切哪|切點|上下集|幫我切|自然分段|對照分段|中英泰.*切|切.*中英泰/.test(q)) {
+    if (!rec) return reply(state.hasSubs
+      ? '這份字幕太短或還沒載入完整，我判斷不出自然切點，放完整中文版我再幫妳找主題交界'
+      : '先放中文字幕，我看內容幫妳找主題交界，英文泰文一起放會照同一個切點切，影片可不放',
+    'need-subs', 'split', [{ id: 'pick-subs', label: '選字幕' }, { id: 'block-slice', label: '選切片' }]);
+    return reply(`切${formatClock(rec.cut)}最好，${rec.reason}，${rec.upperSummary}，${rec.lowerSummary}，上集${formatClock(rec.upperDuration)}、下集${formatClock(rec.lowerDuration)}\n中英泰照同一個切點，跨切點的句子整句移到最近句界，下集時間全部減切點、從00:00開始，一次匯出中英泰各上下集共6個SRT${state.hasVideo ? '，影片也會照切點切成上下集' : '，沒放影片就只切字幕'}`,
+    'recommend-cut', 'split', [...cutActions(), { id: 'finish', label: '用這個切並完成' }]);
+  }
+  if (/為什麼切|切點怎麼判斷|怎麼決定切|平均切|切一半/.test(q)) return reply('切點先看教學邏輯，講完概念、下一句開始舉例，或換主題的地方優先，再看上下集長度接近，不切在句子中間\n所以12分鐘的教學影片會切約6加6，不會切成10分鐘加2分鐘尾巴，妳不喜歡推薦的也可以自己改時間，例如直接跟我說切在05:34', 'split-why', 'split', cutActions());
+
+  // AI剪片與完成一部片
+  if (/ai剪片|完成一部片|自動剪|剪停頓|去贅詞|贅詞|口頭禪/i.test(q)) {
+    return reply(`AI剪片會先給妳看計畫再匯出，切點、剪掉幾段停頓共幾秒、贅詞句幾句、每段長度與驗收結果都先列出來\n長停頓超過1.5秒剪中間、兩邊各留0.3秒，現在剪停頓是${state.trimSilences ? '開的' : '關的'}，贅詞句不顯示，字幕依剪後時間重排\n完成一部片是一鍵跑完，辨識繁體字幕、自然斷句去贅詞、AI剪片、加片頭片尾、燒字幕或分開匯出、自動驗收、下載成品與SRT`,
+    'ai-edit', 'ai-edit', [{ id: 'ai-edit', label: '看AI剪片計畫' }, state.trimSilences ? { id: 'trim-off', label: '不要剪停頓' } : { id: 'trim-on', label: '剪停頓' }, openTab('material', '去素材')]);
+  }
+  // 語音辨識與產生字幕
+  if (/辨識|產生字幕|自動字幕|語音轉|轉字幕|聽寫|準確率|準不準|會不會錯/.test(q)) {
+    return reply(`放影片就能AI產生繁體字幕，雲端大模型優先，失敗或額度用完自動退回本機準確版，長影片分段跑並顯示進度，中斷後保留已完成段落可繼續\n準確率乾淨錄音接近威力導演，但專有名詞和人名最容易聽錯，所以有詞庫先放正確寫法，確認清單會把疑似錯誤集中列出來給妳改，我不會保證100%正確${state.hasVideo ? '\n妳的影片已經放好了，可以直接完成上字幕' : ''}`,
+    'asr', 'asr', missingActions().length ? missingActions() : [{ id: 'finish', label: '完成上字幕' }]);
+  }
+  // 翻譯
+  if (/翻譯|英文版|泰文版|中英|中泰|雙語/.test(q)) {
+    return reply(`可以做中英和中泰雙語，不用影片，匯入中文SRT或TXT就能逐句翻譯並保留原時間軸\n校對區同一句下面就是英文和泰文，譯文可直接改，中文改了會標待重翻，匯出中文SRT、中英SRT、中泰SRT，雙語中文在上譯文在下\n翻譯前會保護詞庫專有名詞、數字和年份，譯完逐句檢查數字、否定詞和漏譯，有問題的列入待確認清單，但不保證100%正確，專有名詞還是要妳看一眼\n現在中${state.counts.zh}句、英${state.counts.en}句、泰${state.counts.th}句`,
+    'translation', 'translation', [{ id: 'translate', label: '產生翻譯' }, openTab('proof', '去字幕看譯文'), ask('切上下集英文也切嗎', '切上下集英文泰文也一起切嗎')]);
+  }
+  // 片頭片尾與封面
+  if (/片頭|片尾|封面|品牌|logo動畫|生圖/i.test(q)) {
+    return reply(`片頭片尾每段各2.5秒，Logo動畫加全屏暗色剪輯室背景，標題、副標、片尾和品牌名都能改，也能關掉，SRT時間會自動位移片頭秒數\n按AI產生片頭片尾會先想標題再試雲端生圖當背景，標題由字卡疊上去避免AI亂字，沒額度或雲端沒回應就用暗色剪輯室，不假裝生圖成功${state.hasIntroImage ? '，妳現在已經有AI生圖背景了' : ''}\n自己上傳Logo圖片會用妳的當標誌，封面可下載1280×720的PNG`,
+    'intro', 'intro', [{ id: 'ai-intro', label: 'AI產生片頭' }, { id: 'preview-intro', label: '預覽片頭' }, { id: 'thumbnail', label: '下載封面' }, openTab('material', '去素材')]);
+  }
+  // 素材
+  if (/素材|背景音樂|配樂|加圖片|加影片片段|浮水印/.test(q)) {
+    const have = [state.assets.image ? '圖片或Logo已加' : '', state.assets.music ? '背景音樂已加' : '', state.assets.clips ? `額外片段${state.assets.clips}支` : ''].filter(Boolean).join('、');
+    return reply(`素材在編輯的素材區加，圖片或Logo可選四角位置和大小，預覽與匯出都會疊上，背景音樂會混音、音量可調、自動循環，額外影片片段接在主片後、片尾前依序播${have ? `\n現在${have}` : '\n現在還沒加素材'}`,
+    'assets', 'assets', [openTab('material', '去素材加東西')]);
+  }
+  // 同步
+  if (/同步|對不上|時間不對|字幕太快|字幕太慢|提前|延後|平移/.test(q)) {
+    return reply('字幕整體早或晚，在匯出區更多裡的「字幕同步」填平移秒數套用，正數延後、負數提前，可復原\n也可以按「自動對齊聲音」，用影片聲音能量估計要移幾秒並顯示信心，不對就復原再手動微調\n如果前面對、後面越差越多，那是影格率或版本不同，單靠平移修不好，要回原影片對照',
+    'sync', 'sync', [{ id: 'sync-auto', label: '自動對齊聲音' }, openTab('export', '去匯出調同步')]);
+  }
+  // 匯出格式與規格與模式
+  if (/匯出|下載|格式|srt|vtt|ass|txt|mp4|規格|解析度|畫質/i.test(q)) {
+    return reply(`匯出模式現在是${state.exportMode === 'separate' ? '分開模式，乾淨影片加SRT分開下載' : '一起模式，字幕燒進影片另附SRT'}，整支和每段都照這個模式\n影片MP4 H.264 1920×1080 29.97fps 8000Kbps，瀏覽器不支援時改WebM並註明，網站不能直接用NVENC\n字幕可匯出SRT、VTT、ASS、TXT和中英、中泰雙語SRT，全部UTF-8 with BOM、強制繁體，匯入也吃SRT、VTT、ASS、SSA、TXT`,
+    'export', 'export', [openTab('export', '去匯出'), { id: 'export-srt', label: '下載中文SRT' }, ask('威力導演怎麼匯入', '威力導演怎麼匯入SRT')]);
+  }
+  if (/分開模式|一起模式|燒字幕|燒進|乾淨影片/.test(q)) {
+    return reply('一起模式是字幕燒進影片、另附SRT，適合直接上傳平台\n分開模式是乾淨影片完全不燒字幕、SRT另外下載，適合再進威力導演或摩課師平台掛字幕\n跟我說改分開模式或改一起模式，我直接幫妳切換',
+    'export-mode', 'export', [{ id: 'separate', label: '影片字幕分開' }, { id: 'together', label: '字幕燒進影片' }]);
+  }
+  // 字幕樣式
+  if (/樣式|字體|字大小|字幕顏色|字幕位置|無標點|標點/.test(q)) {
+    return reply('字幕樣式在匯出區更多裡，預設有乾淨白字和字幕黃兩種，字大小、位置上中下、顏色白黃黑都能改，無標點預設勾選\n預覽、燒進影片和ASS匯出共用同一套，改了馬上看得到，字幕不會閃爍或彈跳',
+    'style', 'style', [openTab('export', '去匯出改樣式')]);
+  }
+  // 校對編輯
+  if (/改字|校對|逐字稿|自然斷句|斷句|搜尋取代|復原|還原|新增一句|拖.*時間|時間軸/.test(q)) {
+    return reply('進編輯後右邊就是逐字稿，改字像改稿一樣直接改，點哪句影片就跳到哪裡，中英泰在同一句下面\n自然斷句會照語意詞組切、一行不超過15字並自動對齊時間，不改字不刪字\n時間軸在底部，拖字幕塊移動、拖兩邊改起訖，不會和前後句重疊，改錯可復原，也可還原原稿，逐字稿視圖能切成段落閱讀',
+    'proof', 'proof', [{ id: 'natural', label: '自然斷句' }, openTab('proof', '去字幕編輯')]);
+  }
+  // 確認清單、詞庫、規則
+  if (/確認清單|口誤|專有名詞|詞庫|刪除詞|替換|記住修正|錯字/.test(q)) {
+    return reply(`確認清單集中列疑似專有名詞錯誤、疑似老師口誤、贅詞重複長停頓、空檔和數字標點問題，每項有時間、原句和建議，妳決定保留原話、改成建議或需老師確認，AI不會自己改掉老師的話${state.issueCount ? `，現在清單有${state.issueCount}項` : ''}\n詞庫一行一個專有名詞，辨識和翻譯都會保護，刪除詞和替換規則由妳自己定，預覽看過確認才套用，改字時按記住修正，下一支會自動套用`,
+    'issues', 'issues', [{ id: 'issues', label: '產生確認清單' }, openTab('review', '去確認')]);
+  }
+  // 章節摘要
+  if (/章節|摘要|重點整理/.test(q)) {
+    return reply('章節和摘要在確認區更多裡，摘要只抽逐字稿原句與章節名整理，不編造沒講過的內容，章節可匯出成文字檔',
+    'chapters', 'chapters', [{ id: 'chapters', label: '產生章節' }, { id: 'summary', label: '產生摘要' }, openTab('review', '去確認')]);
+  }
+  // 隱私與雲端
+  if (/隱私|上傳|雲端|本機|資料.*哪|安全/.test(q)) {
+    return reply('用雲端辨識、翻譯或生圖時，音檔片段和文字會送到免費雲端處理，雲端沒回應或額度用完就退回本機，影片檔案本身不整支上傳\n只切字幕、改字幕、匯出SRT這些都在妳的瀏覽器裡完成，詞庫和規則存在瀏覽器，不用註冊帳號',
+    'privacy', 'privacy', [ask('額度用完怎麼辦', '免費額度用完怎麼辦')]);
+  }
+  // 版面與編輯入口
+  if (/編輯在哪|怎麼進編輯|版面|介面|拖.*寬|分隔線|重設版面|手機/.test(q)) {
+    return reply('首頁只有上字幕和切片兩個入口，進階功能點右上「編輯」，左邊素材、中間預覽、右邊逐字稿、底部多軌時間軸\n預覽和逐字稿之間的分隔線可左右拖，時間軸上緣可上下拖，版面會記住，時間軸右上有重設版面，手機改上下排、底部切換素材字幕確認匯出',
+    'layout', 'layout', [openTab('material', '打開編輯')]);
+  }
+
+  // 追問上一題
+  if (/^(那)?(英文|泰文|中文)(呢|版呢)?[?？!！\s]*$/.test(q) && state.lastTopic) {
+    const lang = q.includes('英') ? '英文' : q.includes('泰') ? '泰文' : '中文';
+    if (['split', 'translation'].includes(state.lastTopic)) {
+      return reply(`${lang}也照同一個切點切，下集從00:00開始，句數現在是${lang === '英文' ? state.counts.en : lang === '泰文' ? state.counts.th : state.counts.zh}句，沒放${lang}檔也可以先產生翻譯再切`, 'followup', state.lastTopic,
+        [{ id: 'translate', label: '產生翻譯' }, ...cutActions()]);
+    }
+  }
+  if (/^為什麼[?？!！\s]*$/.test(q) && state.lastTopic === 'split') {
+    return reply('因為切點先看教學邏輯交界，再看上下集平均，不切句中，所以推薦的不是正中間那一秒，妳也可以自己改時間', 'followup', 'split', cutActions());
+  }
+  if (/^(繼續|然後呢|接下來呢|下一步)[?？!！\s]*$/.test(q)) {
+    return reply(nextStep(), 'next', state.lastTopic || 'status', missingActions());
+  }
+
+  // 狀態
+  if (/現在怎麼了|怎麼了|狀態|我放了什麼|目前|進度|卡在哪|怎麼改|哪裡錯|出錯了/.test(q)) {
+    const bits = stateBits();
+    if (state.busy) bits.push(`處理中${state.progress ? `，${state.progress}` : ''}`);
+    else if (state.error) bits.push(`問題是${state.error}`);
+    else if (state.missing.length) bits.push(`還差${state.missing.join('、')}`);
     else bits.push('可以完成了');
-    if(cutShort&&isSlice) bits.push(cutShort);
-    return { text: bits.join('，'), action:'status', recommendation:rec, state, actions:[...missingActions(),...(rec&&isSlice?cutActions():[])] };
+    if (cutShort && isSlice) bits.push(cutShort);
+    // 狀態回覆保持簡短，細節用追問
+    const short = [blockName, state.hasVideo ? '影片已放' : '沒影片', `中${state.counts.zh}／英${state.counts.en}／泰${state.counts.th}句`,
+      state.busy ? '處理中' : state.error ? `問題是${state.error}` : state.missing.length ? `還差${state.missing.join('、')}` : '可以完成了',
+      cutShort && isSlice ? cutShort : ''].filter(Boolean).join('，');
+    return reply(short, 'status', 'status', [...missingActions(), ...(rec && isSlice ? cutActions() : [])]);
   }
-  if (/不要剪停頓|保留停頓|別剪停頓/.test(q)) return { text:'好，停頓全部保留，不剪', action:'trim-off', recommendation:rec, state, actions:[{id:'trim-off',label:'不要剪停頓'},{id:'trim-on',label:'還是剪停頓'}] };
-  if (/剪停頓|剪掉停頓|去停頓/.test(q)) return { text:'好，長停頓會剪掉，兩邊各留0.3秒', action:'trim-on', recommendation:rec, state, actions:[{id:'trim-on',label:'剪停頓'},{id:'trim-off',label:'不要剪停頓'}] };
-  if (/分開|不要燒|乾淨/.test(q)) return { text:'好，影片乾淨版，字幕另外給SRT', action:'separate', recommendation:rec, state, actions:[{id:'separate',label:'影片字幕分開'},{id:'together',label:'字幕燒進影片'}] };
-  if (/燒進|燒字幕|一起/.test(q)) return { text:'好，字幕燒進影片，另附SRT', action:'together', recommendation:rec, state, actions:[{id:'together',label:'字幕燒進影片'},{id:'separate',label:'影片字幕分開'}] };
-  if (/切哪|切點|上下集|幫我切|自然分段|推薦/.test(q)) {
-    if(!rec) return { text: state.hasSubs?'這份字幕太短，我還判斷不出自然切點，放完整中文版再試':'先放中文字幕，我看內容幫妳找主題交界', action:'need-subs', recommendation:null, state, actions:[{id:'pick-subs',label:'選字幕'},{id:'block-slice',label:'選切片'}] };
-    return { text:`切${formatClock(rec.cut)}最好，${rec.reason}，${rec.upperSummary}，${rec.lowerSummary}，上集${formatClock(rec.upperDuration)}、下集${formatClock(rec.lowerDuration)}`, action:'recommend-cut', recommendation:rec, state, actions:[...cutActions(),{id:'finish',label:'用這個切並完成'}] };
+  // 操作步驟
+  if (/怎麼操作|如何操作|怎麼用|使用方法|操作步驟|教我|新手|第一次/.test(q)) {
+    const steps = !state.block
+      ? '1先選上字幕或切片，2照畫面放影片或字幕，3看推薦切點，4按完成下載，進階功能點右上編輯'
+      : isSlice
+        ? `1放中英泰字幕${state.hasSubs ? '（已放）' : ''}，影片可不放，2看我推薦的切點${rec ? ` ${formatClock(rec.cut)}` : ''}，不喜歡就自己改時間，3選字幕燒進影片或分開，4按完成上下集，下集會從00:00開始`
+        : `1放影片${state.hasVideo ? '（已放）' : ''}，2有現成字幕就一起放，沒有我會AI產生繁體字幕，3檢查錯字跟切點，4按完成下載影片和SRT`;
+    return reply(steps, 'how-to', 'how-to', [...missingActions(), ...(rec && isSlice ? cutActions() : [])]);
   }
-  if (/功能|可以做什麼|幫忙|你會什麼/.test(q)) {
-    return { text:'我可以推薦切點、看現在缺什麼、改剪停頓、改影片字幕分開或燒進去，妳直接打白話就好', action:'help', recommendation:rec, state, actions:[{id:'ask-how',label:'怎麼操作'},{id:'ask-cut',label:'切哪裡好'},{id:'ask-status',label:'現在怎麼了'}] };
+  // 功能總覽
+  if (/功能|可以做什麼|你會什麼|有哪些|幫忙|介紹/.test(q)) {
+    return reply([
+      '我懂這個網站的全部功能，妳用白話問或直接下指令都行',
+      '上字幕，放影片AI產生繁體字幕，自然斷句、校對、確認清單、詞庫',
+      '切片，中英泰對照同一個切點切上下集，下集從00:00，影片可一起切',
+      'AI剪片，剪長停頓、去贅詞、加片頭片尾與素材、封面、章節摘要',
+      '翻譯，中英與中泰雙語，逐句對照檢查',
+      '匯出，一起模式燒字幕或分開模式乾淨影片加SRT，MP4規格與SRT、VTT、ASS、TXT，字幕同步與樣式',
+      '威力導演，SRT匯入步驟、MP4規格、MCP怎麼裝與指令檔',
+      '也可以直接跟我說，切在05:34、不要剪停頓、改分開模式、不要片頭',
+    ].join('\n'), 'help', 'help',
+    [ask('怎麼操作', '怎麼操作'), ask('切哪裡好', '切哪裡好'), ask('威力導演怎麼接', '威力導演怎麼匯入SRT'), { id: 'ask-status', label: '現在怎麼了' }]);
   }
-  if (/謝謝|感謝|好喔|好的|知道了|了解/.test(q)) {
-    return { text: state.ready?'不客氣，準備好了就按完成':'不客氣，卡住再問我現在怎麼了', action:'thanks', recommendation:rec, state, actions:missingActions() };
+  // 一般聊天
+  if (/^(嗨|hi|hello|哈囉|你好|您好|早安|午安|晚安)[!！。\s]*$/i.test(q)) {
+    return reply(state.ready ? '嗨，東西都放好了，可以直接完成，也可以問我切哪裡好' : `嗨，我在，妳現在在「${blockName}」，${state.missing.length ? `先${state.missing[0]}` : '放好檔案就能開始'}，不懂就問我怎麼操作`, 'greet', 'chat', [...missingActions(), { id: 'ask-how', label: '怎麼操作' }]);
   }
-  return { text:`這句我還沒聽懂，妳是想問操作、切點，還是現在卡在哪一步`, action:'unknown', recommendation:rec, state, actions:[{id:'ask-how',label:'怎麼操作'},{id:'ask-cut',label:'切哪裡好'},{id:'ask-status',label:'現在怎麼了'}] };
+  if (/你好嗎|最近好嗎|過得好嗎/.test(q)) return reply(`我很好，隨時待命，${nextStep()}，妳呢，今天想先處理哪一支`, 'chat', 'chat', missingActions());
+  if (/你是誰|你叫什麼|自我介紹/.test(q)) return reply('我是這個網站的AI助手，懂上字幕、切片、AI剪片、片頭片尾、翻譯、匯出和威力導演串接，也會看妳目前放了什麼，妳直接用白話問或下指令就好', 'chat', 'chat', [ask('有哪些功能', '有哪些功能')]);
+  if (/累|好煩|崩潰|想哭|壓力/.test(q)) return reply('辛苦了，先深呼吸，剩下的步驟交給我盯，妳只要決定切點和檢查專有名詞就好\n要不要我先看現在還差什麼，一次講清楚', 'chat', 'chat', [{ id: 'ask-status', label: '現在怎麼了' }]);
+  if (/哈哈|好笑|笑死/.test(q)) return reply('哈哈，有笑出來就好，笑完我們把這支片收尾，卡住就問我現在怎麼了', 'chat', 'chat', missingActions());
+  if (/厲害|好棒|太強|不錯喔/.test(q)) return reply('謝謝誇獎，我會繼續把切點和字幕盯好，妳檢查專有名詞就好', 'chat', 'chat', missingActions());
+  if (/謝謝|感謝|好喔|好的|知道了|了解|收到/.test(q)) {
+    return reply(state.ready ? '不客氣，準備好了就按完成' : '不客氣，卡住再問我現在怎麼了', 'thanks', 'chat', missingActions());
+  }
+  if (/^(嗯+|喔+|哦+|好|可以|行|ok|OK)[!！。\s]*$/.test(q)) {
+    return reply(`好，${nextStep()}`, 'chat', state.lastTopic || 'chat', missingActions());
+  }
+  if (/再見|掰掰|拜拜|晚安了/.test(q)) return reply('掰掰，檔案和規則都存在瀏覽器，下次回來接著做就好', 'chat', 'chat', []);
+  if (/天氣|新聞|股票|笑話|故事|食譜|翻譯這句/.test(q)) {
+    return reply('這個我先試著用雲端幫妳回答，網站功能的事我可以直接答，雲端沒回應的話我們先把影片處理好', 'unknown', 'chat',
+      [ask('有哪些功能', '有哪些功能')], { needsCloud: true });
+  }
+  return reply('這句我先用雲端幫妳想想，網站功能我都懂，妳也可以換個說法，例如片頭怎麼加、翻譯怎麼做、威力導演怎麼接', 'unknown', 'unknown',
+    [{ id: 'ask-how', label: '怎麼操作' }, { id: 'ask-cut', label: '切哪裡好' }, { id: 'ask-status', label: '現在怎麼了' }], { needsCloud: true });
 }
-

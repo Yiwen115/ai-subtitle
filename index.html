@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1555">
-<link rel="modulepreload" href="lib.js?v=20261231-1555">
+<link rel="stylesheet" href="styles.css?v=20261231-1600">
+<link rel="modulepreload" href="lib.js?v=20261231-1600">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -104,17 +104,19 @@
   </ol>
   <details class="ai-assistant" aria-label="AI助手">
     <summary><span class="ai-assistant-mark" aria-hidden="true">✦</span><span data-i18n="assistant">AI助手</span><span class="ai-assistant-inline-note" data-i18n="assistantNote">問切點、狀態或怎麼改</span></summary>
-    <p class="ai-assistant-note">用白話問就好，我會看目前放了什麼</p>
+    <p class="ai-assistant-note">用白話聊天或下指令都行，我懂全部功能，也會看目前放了什麼</p>
     <div class="ai-assistant-chips">
+      <button type="button" data-assistant-q="有哪些功能">有哪些功能</button>
       <button type="button" data-assistant-q="切哪裡好">切哪裡好</button>
       <button type="button" data-assistant-q="幫我切上下集">幫我切上下集</button>
       <button type="button" data-assistant-q="不要剪停頓">不要剪停頓</button>
+      <button type="button" data-assistant-q="威力導演怎麼匯入SRT">威力導演怎麼接</button>
       <button type="button" data-assistant-q="現在怎麼了">現在怎麼了</button>
     </div>
     <div class="ai-assistant-log" id="assistant-log" aria-live="polite"></div>
     <div class="ai-assistant-actions" id="assistant-actions"></div>
     <form class="ai-assistant-form" id="assistant-form">
-      <input id="assistant-input" type="text" placeholder="例如，幫我切上下集" autocomplete="off">
+      <input id="assistant-input" type="text" placeholder="例如，切在六分十秒、片頭怎麼加、威力導演怎麼接" autocomplete="off">
       <button type="submit">問</button>
     </form>
   </details></div>
@@ -320,6 +322,18 @@
           <p id="aligned-report" class="note" role="status"></p>
         </div>
         <p id="export-note" class="note"></p>
+        <details class="fold more" id="pd-mcp-section">
+          <summary>威力導演MCP</summary>
+          <div class="fold-body">
+            <p class="note">網站不能直接控制妳電腦裡的威力導演，瀏覽器沒有權限碰本機程式。想讓AI操作威力導演，要在裝有威力導演的Windows電腦另外安裝PowerDirector MCP server，再由支援MCP的AI工具連過去，本站幫妳產生可帶過去的指令檔，含匯入步驟、切點與MP4規格</p>
+            <p class="note" id="pd-mcp-guide"></p>
+            <div class="stack">
+              <button id="btn-pd-mcp-download" type="button">下載MCP指令檔</button>
+              <button id="btn-pd-mcp-ask" type="button">問AI助手怎麼裝</button>
+            </div>
+            <p class="note" id="pd-mcp-status" role="status"></p>
+          </div>
+        </details>
         <details class="fold more">
           <summary>更多</summary>
           <div class="fold-body">
@@ -382,6 +396,6 @@
   <div class="splitter splitter-h" id="splitter-h" role="separator" aria-orientation="horizontal" aria-label="拖曳調整時間軸高度" tabindex="0" title="拖曳調整時間軸高度，雙擊重設"></div>
 </main>
 
-<script type="module" src="app.js?v=20261231-1555"></script>
+<script type="module" src="app.js?v=20261231-1600"></script>
 </body>
 </html>

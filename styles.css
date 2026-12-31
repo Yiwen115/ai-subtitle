@@ -949,3 +949,8 @@ body:not(.wizard-mode) .workspace-timeline{background:#14141a;color:#e8e8e2;bord
  .preview-wrap,.media-card,.preview-import{transition:none}
 }
 @media(max-width:1180px) and (min-width:901px){:root{--media-w:200px;--inspector-w:340px}body:not(.wizard-mode) .steps{display:none}}
+
+/* AI助手正常聊天，訊息可捲、打字中提示 */
+.ai-assistant-log{max-height:46vh;overflow:auto;scroll-behavior:smooth}
+.ai-assistant-msg.typing{opacity:.65;font-style:normal}
+.ai-assistant-msg.typing:after{content:"…"}

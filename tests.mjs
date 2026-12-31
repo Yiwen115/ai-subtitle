@@ -18,7 +18,7 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
-  recommendCut, scanPageState, assistantReply, normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
+  recommendCut, scanPageState, assistantReply, powerDirectorMcpGuide, powerDirectorMcpInstructionFile, ASSISTANT_TOPICS, normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
 } from './lib.js';
 
@@ -1013,8 +1013,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1555'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1555"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1600'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1600"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1295,4 +1295,91 @@ check('威力導演式結構頂選單左素材室中預覽右檢查器底多軌'
   assert.ok(css.includes('.panel-left{grid-area:media')&&css.includes('.panel-right{grid-area:inspector'));
   assert.ok(css.includes('body:not(.wizard-mode) .steps{display:block}'),'頂部選單');
   assert.ok(css.includes('--media-w:272px'),'左素材室寬度');
+});
+
+check('AI助手懂全部功能主題與疑難排解',()=>{
+  const ctx={block:'caption',hasVideo:true,fileName:'2-2.mp4',duration:739,exportMode:'separate',trimSilences:true,introEnabled:true};
+  const cases=[
+    ['AI剪片會剪什麼','ai-edit',/1\.5秒/],['完成一部片是什麼','ai-edit',/驗收/],
+    ['辨識準確率怎麼樣','asr',/專有名詞/],['翻譯怎麼做','translation',/中泰/],
+    ['片頭怎麼加','intro',/2\.5秒/],['怎麼加背景音樂','assets',/混音/],
+    ['匯出格式有哪些','export',/ASS/],['匯出規格是什麼','export',/8000Kbps/],
+    ['分開模式是什麼','export',/乾淨影片/],['字幕對不上怎麼辦','sync',/自動對齊聲音/],
+    ['怎麼改字校對','proof',/逐字稿/],['確認清單是什麼','issues',/口誤/],
+    ['章節摘要怎麼產生','chapters',/不編造/],['字幕樣式怎麼改','style',/字幕黃/],
+    ['雲端會上傳什麼','privacy',/本機/],['編輯在哪裡','layout',/逐字稿/],
+    ['亂碼怎麼辦','troubleshoot',/UTF-8 with BOM/],['字幕會不會閃爍','style',/不會閃/],
+    ['匯出變成WebM','export',/MP4 H\.264/],['免費額度用完怎麼辦','privacy',/不會自動扣款/],
+    ['貼連結可以下載影片嗎','troubleshoot',/上傳/],
+  ];
+  for(const [q,topic,pattern] of cases){
+    const r=assistantReply(q,[],739,ctx);
+    assert.equal(r.topic,topic,`${q} 主題應為${topic}，實際${r.topic}`);
+    assert.match(r.text,pattern,q);
+    assert.equal(r.needsCloud,false,`${q} 規則要先答，不該先打雲端`);
+    assert.ok(r.actions.length>=1&&r.actions.length<=4,`${q} 要有快捷動作`);
+    assert.ok(!r.text.includes('。'),`${q} 回覆不用句號`);
+  }
+  assert.ok(ASSISTANT_TOPICS.includes('powerdirector-mcp'));
+  const help=assistantReply('有哪些功能',[],0,ctx);
+  for(const t of ['上字幕','切片','AI剪片','片頭片尾','翻譯','匯出','威力導演'])assert.ok(help.text.includes(t),`功能總覽缺${t}`);
+});
+
+check('AI助手正常聊天追問與指令直接套用',()=>{
+  const ctx={block:'slice',tracks:{zh:{cues:Array.from({length:40},(_,i)=>({start:i*18,end:i*18+10,text:i===20?'例如博卡喇號':'教學內容'}))},en:{cues:[{start:0,end:2,text:'Hello'}]}},lastTopic:'split'};
+  for(const q of ['你好嗎','你是誰','好累','哈哈','謝謝','嗯嗯','再見']){
+    const r=assistantReply(q,[],720,ctx);
+    assert.notEqual(r.action,'unknown',`${q} 要能正常聊天`);
+    assert.equal(r.needsCloud,false,q);
+  }
+  const follow=assistantReply('那英文呢',[],720,ctx);
+  assert.match(follow.text,/英文也照同一個切點/);
+  const setCut=assistantReply('切在05:34',[],739,ctx);
+  assert.equal(setCut.action,'set-cut');
+  assert.equal(setCut.actions.find(a=>a.id==='use-cut').cut,334);
+  const edge=assistantReply('切在00:05',[],739,ctx);
+  assert.equal(edge.action,'cut-out-of-range','太靠邊的切點要擋');
+  assert.equal(assistantReply('不要片頭',[],0,ctx).action,'intro-off');
+  assert.equal(assistantReply('改分開模式',[],0,ctx).action,'separate');
+  const unknown=assistantReply('幫我想一個晚餐菜單',[],0,ctx);
+  assert.equal(unknown.needsCloud,true,'規則答不出才用雲端補充');
+  const state=scanPageState({...ctx,fileName:'2-2.mp4',duration:739,issueCount:3,assets:{image:true,clips:2},history:[{role:'user',text:'嗨'}]});
+  assert.equal(state.fileName,'2-2.mp4');assert.equal(state.issueCount,3);
+  assert.equal(state.assets.clips,2);assert.equal(state.history.length,1);
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  assert.ok(app.includes('assistantHistory')&&app.includes('assistantLastTopic'),'助手要記得對話與上一題');
+  assert.ok(app.includes("reply.needsCloud && cloudBase()"),'規則優先，答不出才打雲端');
+  assert.ok(app.includes("cloudFetch('/generate'"),'雲端補充走/generate');
+  assert.ok(app.includes("'trim-off', 'trim-on', 'separate', 'together', 'intro-off', 'intro-on'"),'明確指令直接套用');
+  for(const id of ['open-editor','ai-intro','translate','natural','issues','sync-auto','export-srt','pd-mcp-download'])
+    assert.ok(app.includes(`action.id === '${id}'`),`快捷動作${id}要有處理`);
+});
+
+check('威力導演匯入規格與MCP誠實邊界',()=>{
+  const pd=assistantReply('威力導演怎麼匯入SRT',[],0,{block:'caption',hasVideo:true});
+  assert.equal(pd.topic,'powerdirector');
+  for(const t of ['SRT','字幕工房','VTT','ASS','MP4 H.264 1920×1080 29.97fps 8000Kbps','NVENC','疊兩層','不能直接控制'])
+    assert.ok(pd.text.includes(t),`威力導演回答缺${t}`);
+  const mcp=assistantReply('威力導演MCP怎麼裝',[],0,{block:'caption'});
+  assert.equal(mcp.topic,'powerdirector-mcp');
+  for(const t of ['不能直接控制','Windows','PowerDirector MCP server','指令檔'])
+    assert.ok(mcp.text.includes(t),`MCP回答缺${t}`);
+  assert.ok(mcp.actions.some(a=>a.id==='pd-mcp-download'));
+  assert.match(powerDirectorMcpGuide(),/瀏覽器沒有權限/);
+  const file=powerDirectorMcpInstructionFile({fileName:'2-2.mp4',cut:334,exportMode:'separate'});
+  assert.equal(file.filename,'2-2-威力導演MCP指令檔.md');
+  assert.ok(file.text.startsWith('\ufeff'),'指令檔UTF-8 with BOM');
+  for(const t of ['mcpServers','<MCP server執行檔或啟動指令>','05:34','分開模式','字幕工房','8000Kbps','不要假裝完成','網站本身不能直接控制'])
+    assert.ok(file.text.includes(t),`指令檔缺${t}`);
+  const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
+  for(const id of ['pd-mcp-section','pd-mcp-guide','btn-pd-mcp-download','btn-pd-mcp-ask','pd-mcp-status'])
+    assert.ok(html.includes(`id="${id}"`),`站上MCP區缺${id}`);
+  assert.ok(html.includes('威力導演MCP')&&html.includes('網站不能直接控制'));
+  assert.ok(html.includes('data-assistant-q="威力導演怎麼匯入SRT"'),'助手快捷問威力導演');
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  assert.ok(app.includes('downloadPowerDirectorMcpFile')&&app.includes('powerDirectorMcpGuide()'),'MCP區要接上指令檔產生');
+  const worker=readFileSync(new URL('./worker/src/index.js',import.meta.url),'utf8');
+  assert.ok(worker.includes("url.pathname === '/generate'"),'Worker要有/generate');
+  assert.ok(worker.includes('llama-3.1-8b-instruct-fast'),'雲端聊天模型');
+  assert.ok(worker.includes('不能直接控制威力導演'),'雲端回答也要守邊界');
 });

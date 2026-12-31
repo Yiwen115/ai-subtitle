@@ -16,8 +16,8 @@ import {
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
-  recommendCut, scanPageState, assistantReply,
-} from './lib.js?v=20261231-1555';
+  recommendCut, scanPageState, assistantReply, powerDirectorMcpGuide, powerDirectorMcpInstructionFile,
+} from './lib.js?v=20261231-1600';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -3322,6 +3322,8 @@ $('cut-manual-input')?.addEventListener('change', (e) => {
   const cut = parseClock(e.target.value.trim());
   if (cut != null) applyCut(cut, true);
 });
+let assistantHistory = [];
+let assistantLastTopic = '';
 function assistantContext() {
   const rec = currentRecommendation();
   return {
@@ -3330,32 +3332,84 @@ function assistantContext() {
     recommendation: rec, busy: state.autoRunning || state.transcribing || state.exportingVideo || state.completingFilm,
     error: els.alignedReport?.textContent?.includes('找不到') ? els.alignedReport.textContent.trim() : '',
     exportMode: state.exportMode, trimSilences: els.aiTrim?.checked !== false,
+    fileName: state.currentFile?.name || state.importedName || '',
+    duration: state.duration || timelineDuration(),
+    introEnabled: els.introEnabled?.checked !== false,
+    hasIntroImage: Boolean(state.introImage),
+    assets: { image: Boolean(state.assets.image), music: Boolean(state.assets.musicFile), clips: state.assets.clips.length },
+    issueCount: state.issues.length, chapterCount: state.chapters.length,
+    progress: els.progressText?.textContent?.trim() || '',
+    editorOpen: !document.body.classList.contains('wizard-mode'),
+    tab: document.body.dataset.tab || '',
+    lastTopic: assistantLastTopic, history: assistantHistory,
   };
 }
 function assistantSay(text, who = 'assistant') {
   const log = $('assistant-log');
-  if (!log) return;
+  if (!log) return null;
   const p = document.createElement('p');
   p.className = `ai-assistant-msg ${who}`;
   p.textContent = text;
   log.appendChild(p);
-  while (log.children.length > 8) log.firstChild.remove();
+  while (log.children.length > 24) log.firstChild.remove();
+  p.scrollIntoView({ block: 'nearest' });
+  return p;
 }
-function applyAssistantAction(action) {
+function openEditorTab(tab) {
+  if (document.body.classList.contains('wizard-mode')) wizardEls.toggle?.click();
+  if (tab) setMobileTab(tab);
+}
+function downloadPowerDirectorMcpFile() {
+  const rec = currentRecommendation();
+  const cut = els.alignedCut?.value ? parseClock(els.alignedCut.value) : rec?.cut;
+  const file = powerDirectorMcpInstructionFile({
+    fileName: state.currentFile?.name || state.importedName || '影片',
+    cut, exportMode: state.exportMode,
+  });
+  download(new Blob([file.text], { type: 'text/markdown;charset=utf-8' }), file.filename);
+  return file;
+}
+function applyAssistantAction(action, quiet = false) {
   if (!action) return;
+  const clickIfReady = (el, tab, missingText) => {
+    openEditorTab(tab);
+    if (el && !el.disabled) el.click();
+    else if (!quiet) assistantSay(missingText);
+  };
   if (action.id === 'use-cut') applyCut(action.cut ?? currentRecommendation()?.cut, false);
   else if (action.id === 'edit-cut') $('btn-edit-cut')?.click();
   else if (action.id === 'trim-off' || action.id === 'trim-on') {
     if (els.aiTrim) els.aiTrim.checked = action.id === 'trim-on';
-    assistantSay(action.id === 'trim-on' ? '已改成剪停頓' : '已改成不要剪停頓');
+    if (state.aiEditPlan) renderAiPlan();
+    if (!quiet) assistantSay(action.id === 'trim-on' ? '已改成剪停頓' : '已改成不要剪停頓');
   } else if (action.id === 'separate') els.btnModeSeparate?.click();
   else if (action.id === 'together') els.btnModeTogether?.click();
-  else if (['block-caption','block-slice','block-subtitle','block-both'].includes(action.id)) selectEntry(action.id === 'block-caption' ? 'caption' : 'slice'); else if (action.id === 'pick-subs') els.alignedInput?.click();
+  else if (action.id === 'intro-off' || action.id === 'intro-on') {
+    if (els.introEnabled) els.introEnabled.checked = action.id === 'intro-on';
+  } else if (['block-caption','block-slice','block-subtitle','block-both'].includes(action.id)) selectEntry(action.id === 'block-caption' ? 'caption' : 'slice');
+  else if (action.id === 'pick-subs') els.alignedInput?.click();
   else if (action.id === 'pick-video') els.fileInput?.click();
   else if (action.id === 'finish') wizardEls.finish?.click();
+  else if (action.id === 'ask') askAssistant(action.q);
   else if (action.id === 'ask-cut') askAssistant('切哪裡好');
   else if (action.id === 'ask-status') askAssistant('現在怎麼了');
   else if (action.id === 'ask-how') askAssistant('怎麼操作');
+  else if (action.id === 'open-editor') openEditorTab(action.tab);
+  else if (action.id === 'ai-edit') { openEditorTab('material'); renderAiPlan(); }
+  else if (action.id === 'ai-intro') clickIfReady(els.btnAiIntro, 'material', '片頭區在素材裡，點AI產生片頭片尾就好');
+  else if (action.id === 'preview-intro') clickIfReady(els.btnPreviewIntro, 'material', '片頭區在素材裡，點預覽就好');
+  else if (action.id === 'thumbnail') clickIfReady(els.btnThumbnail, 'material', '封面按鈕在素材的片頭片尾區');
+  else if (action.id === 'translate') clickIfReady(els.btnTranslate, 'material', '先放中文SRT或產生中文子幕，再勾中英或中泰就能翻譯');
+  else if (action.id === 'natural') clickIfReady($('btn-natural'), 'proof', '先放字幕或產生字幕，才能自然斷句');
+  else if (action.id === 'issues') clickIfReady($('btn-detect-issues'), 'review', '先放字幕，再產生確認清單');
+  else if (action.id === 'chapters') clickIfReady($('btn-chapters'), 'review', '先放字幕，再產生章節');
+  else if (action.id === 'summary') clickIfReady(els.btnSummary, 'review', '先放字幕，再產生摘要');
+  else if (action.id === 'sync-auto') clickIfReady(els.btnSyncAuto, 'export', '先放影片和字幕，才能自動對齊聲音');
+  else if (action.id === 'export-srt') clickIfReady($('btn-export-srt'), 'export', '還沒有字幕可下載，先放字幕或產生字幕');
+  else if (action.id === 'pd-mcp-download') {
+    const file = downloadPowerDirectorMcpFile();
+    if (!quiet) assistantSay(`指令檔下載好了，${file.filename}，帶到裝有威力導演和MCP server的Windows電腦，貼給支援MCP的AI工具照著做`);
+  }
   syncWizard();
 }
 async function askAssistant(question) {
@@ -3364,8 +3418,17 @@ async function askAssistant(question) {
   assistantSay(q, 'user');
   const zh = currentZhCues();
   const dur = zh?.length ? Math.max(timelineDuration(), ...zh.map((c) => c.end)) : timelineDuration();
+  // 規則與功能知識優先，答不出來的一般聊天才問雲端
   const reply = assistantReply(q, zh, dur, assistantContext());
   assistantSay(reply.text);
+  assistantHistory.push({ role: 'user', text: q }, { role: 'assistant', text: reply.text });
+  assistantHistory = assistantHistory.slice(-8);
+  if (reply.topic && reply.topic !== 'unknown') assistantLastTopic = reply.topic;
+  // 明確指令直接套用，不用再按一次同名按鈕
+  if (reply.action === 'set-cut') applyCut(reply.actions.find((a) => a.id === 'use-cut')?.cut, true);
+  else if (['trim-off', 'trim-on', 'separate', 'together', 'intro-off', 'intro-on'].includes(reply.action)) {
+    applyAssistantAction({ id: reply.action }, true);
+  }
   const box = $('assistant-actions');
   if (box) {
     box.innerHTML = '';
@@ -3376,13 +3439,24 @@ async function askAssistant(question) {
       box.appendChild(btn);
     }
   }
-  // 規則答不出來才試雲端生成，沒有端點就保留規則回答，不假裝
-  if (reply.action === 'unknown' && cloudBase()) {
+  if (reply.needsCloud && cloudBase()) {
+    const typing = assistantSay('我想一下', 'assistant typing');
     try {
-      const data = await cloudFetch('/generate', { prompt: q, state: scanPageState(assistantContext()) });
-      const extra = data?.text || data?.answer;
-      if (extra) assistantSay(`雲端補充，${extra}`);
-    } catch {}
+      const data = await cloudFetch('/generate', {
+        prompt: q, state: scanPageState(assistantContext()), history: assistantHistory.slice(0, -2),
+      });
+      const extra = String(data?.text || data?.answer || '').trim();
+      if (typing) typing.remove();
+      if (extra) {
+        const clean = basicSimplifiedToTraditional(extra);
+        assistantSay(clean);
+        assistantHistory.push({ role: 'assistant', text: clean });
+        assistantHistory = assistantHistory.slice(-8);
+      }
+    } catch {
+      // 雲端沒部署或額度用完就保留規則回答，不假裝雲端有回
+      if (typing) typing.remove();
+    }
   }
   renderCutRecommend();
 }
@@ -3394,6 +3468,18 @@ $('assistant-form')?.addEventListener('submit', (e) => {
   const input = $('assistant-input');
   askAssistant(input.value);
   input.value = '';
+});
+// 威力導演MCP區，網站不能直接控制本機威力導演，只產生指令檔
+if ($('pd-mcp-guide')) $('pd-mcp-guide').textContent = powerDirectorMcpGuide();
+$('btn-pd-mcp-download')?.addEventListener('click', () => {
+  const file = downloadPowerDirectorMcpFile();
+  const note = $('pd-mcp-status');
+  if (note) note.textContent = `已下載${file.filename}，帶到裝有威力導演和MCP server的Windows電腦使用`;
+});
+$('btn-pd-mcp-ask')?.addEventListener('click', () => {
+  const box = document.querySelector('.ai-assistant');
+  if (box) box.open = true;
+  askAssistant('威力導演MCP怎麼裝');
 });
 
 selectEntry('caption');

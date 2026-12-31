@@ -681,3 +681,41 @@ body.layout-dragging iframe,body.layout-dragging video{pointer-events:none}
  .preview-wrap,.preview-wrap video{max-height:38vh}
  .transport .note{display:none}
 }
+
+/* 片頭片尾Logo動畫：標誌進場、標題逐行揭開、字級跟預覽框走不溢出 */
+#intro-overlay{container-type:inline-size;overflow:hidden;gap:2.4cqw;padding:6cqw;background:#101012}
+#intro-overlay .intro-logo{width:clamp(52px,13cqw,96px);aspect-ratio:4/3;display:flex;align-items:center;justify-content:center}
+#intro-overlay .intro-logo-svg{width:100%;height:100%;overflow:visible}
+#intro-overlay .intro-logo-img{max-width:100%;max-height:100%;object-fit:contain}
+#intro-overlay .logo-frame{stroke:#ffd21f;stroke-width:5;stroke-linecap:round;stroke-dasharray:300;stroke-dashoffset:300}
+#intro-overlay .logo-line{stroke:#ffd21f;stroke-width:6;stroke-linecap:round;stroke-dasharray:60;stroke-dashoffset:60}
+#intro-overlay .logo-play{fill:#ffd21f;opacity:0;transform-origin:72px 32px}
+#intro-overlay .intro-brand{color:#ffd21f;font-weight:900;letter-spacing:.22em;font-size:clamp(12px,2.6cqw,20px);max-width:86%;overflow-wrap:anywhere}
+#intro-overlay .intro-rule{width:12cqw;max-width:96px;height:3px;background:#ffd21f;transform:scaleX(0)}
+#intro-overlay .intro-title{background:none;color:#fff;padding:0;animation:none;max-width:88%;font-size:clamp(20px,6cqw,54px);font-weight:800;line-height:1.28;text-wrap:balance;overflow-wrap:anywhere}
+#intro-overlay .intro-line{overflow:hidden;padding:.06em 0}
+#intro-overlay .intro-line span{display:inline-block;padding:0 .18em;background:linear-gradient(90deg,#ffd21f 50%,transparent 50%);background-size:202% 100%;background-position:100% 0;color:#fff}
+#intro-overlay .intro-sub{color:#fff;font-weight:700;font-size:clamp(13px,3cqw,24px);line-height:1.45;max-width:86%;overflow-wrap:anywhere;text-wrap:balance}
+#intro-overlay.playing .intro-logo{animation:intro-logo-pop .55s cubic-bezier(.2,1.6,.4,1) both}
+#intro-overlay.playing .logo-frame{animation:intro-draw .7s ease-out both}
+#intro-overlay.playing .logo-line-a{animation:intro-draw .4s .3s ease-out both}
+#intro-overlay.playing .logo-line-b{animation:intro-draw .4s .45s ease-out both}
+#intro-overlay.playing .logo-play{animation:intro-play-in .35s .55s ease-out both}
+#intro-overlay.playing .intro-logo-img{animation:intro-logo-pop .55s cubic-bezier(.2,1.6,.4,1) both}
+#intro-overlay.playing .intro-brand{animation:intro-fade-up .45s .5s ease-out both}
+#intro-overlay.playing .intro-rule{animation:intro-rule-in .5s .65s ease-out both}
+#intro-overlay.playing .intro-line span{animation:intro-line-in .6s calc(.8s + var(--i,0)*.22s) cubic-bezier(.2,.9,.25,1) both}
+#intro-overlay.playing .intro-sub{animation:intro-fade-up .5s 1.45s ease-out both}
+@keyframes intro-logo-pop{from{transform:scale(.4);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes intro-draw{to{stroke-dashoffset:0}}
+@keyframes intro-play-in{from{opacity:0;transform:scale(.5)}to{opacity:1;transform:scale(1)}}
+@keyframes intro-fade-up{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes intro-rule-in{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes intro-line-in{from{transform:translateY(115%);background-position:100% 0;color:#fff}55%{transform:none;color:#fff}to{transform:none;background-position:0 0;color:#111}}
+@media(prefers-reduced-motion:reduce){
+ #intro-overlay.playing *{animation:none!important}
+ #intro-overlay .logo-frame,#intro-overlay .logo-line{stroke-dashoffset:0}
+ #intro-overlay .logo-play{opacity:1}
+ #intro-overlay .intro-rule{transform:none}
+ #intro-overlay .intro-line span{background-position:0 0;color:#111}
+}

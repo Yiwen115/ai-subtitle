@@ -18,7 +18,7 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
-  recommendCut, scanPageState, assistantReply, normalizeBrandKit, introImagePrompt, titleCardFrame, thumbnailTitle, summarizeCues, transcriptParagraphs,
+  recommendCut, scanPageState, assistantReply, normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
 } from './lib.js';
 
@@ -1013,8 +1013,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1545'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1545"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1455'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1455"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1208,4 +1208,28 @@ check('編輯頁可拖分隔線記住版面可重設',()=>{
   assert.ok(app.includes("bindSplitter('splitter-v', 'v')")&&app.includes("bindSplitter('splitter-h', 'h')"));
   assert.ok(app.includes('Math.max(300')&&app.includes('Math.max(128'),'寬高有下限不拖壞');
   assert.ok(app.includes('canvas.clientHeight'),'時間軸拉高軌道等比');
+});
+check('片頭Logo動畫標題斷行不溢出預覽重播',()=>{
+  const lines=wrapTitleLines('2 2臺灣水下文化資產調查結果');
+  assert.deepEqual(lines,['2 2臺灣水下','文化資產調查結果'],'截圖長標題照詞組斷兩行');
+  for(const line of lines)assert.ok([...line].length<=11,'每行不超過11字');
+  const long=wrapTitleLines('這是一個非常非常長的教學影片標題需要自動斷行不要切掉');
+  assert.ok(long.length>=3&&long.every(l=>[...l].length<=11),'超長標題多行');
+  assert.equal(long.join(''),'這是一個非常非常長的教學影片標題需要自動斷行不要切掉','斷行不刪字');
+  assert.deepEqual(wrapTitleLines('水下文化資產'),['水下文化資產'],'短標題一行');
+  assert.equal(titleCardFrame(0).logoRatio,0);assert.equal(titleCardFrame(1).logoRatio,1);
+  assert.ok(titleCardFrame(.5).logoScale>0&&titleCardFrame(1).subAlpha===1);
+  assert.ok(titleLineRatio(.45,0,2)>titleLineRatio(.45,1,2),'標題逐行錯開揭開');
+  assert.equal(titleLineRatio(1,1,2),1);
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');
+  assert.ok(app.includes('intro-logo-svg')&&app.includes('logo-frame'),'預覽有Logo標誌');
+  assert.ok(app.includes('wrapTitleLines(title)')&&app.includes('intro-line'),'預覽標題逐行');
+  assert.ok(app.includes("void els.introOverlay.offsetWidth"),'每次預覽重播動畫');
+  assert.ok(app.includes('state.assets.image?.src'),'有上傳Logo就用自己的');
+  assert.ok(app.includes('ctx.roundRect')&&app.includes('titleLineRatio(progress'),'匯出同一個Logo動畫');
+  assert.ok(css.includes('container-type:inline-size')&&css.includes('6cqw'),'字級跟預覽框走');
+  assert.ok(css.includes('max-width:88%')&&css.includes('overflow-wrap:anywhere'),'標題不溢出');
+  assert.ok(css.includes('@keyframes intro-logo-pop')&&css.includes('@keyframes intro-line-in'),'Logo與標題動畫');
+  assert.ok(css.includes('prefers-reduced-motion'),'減少動態也看得到完整片頭');
 });

@@ -2389,12 +2389,63 @@ export function introImagePrompt(title = '', subtitle = '') {
     + 'black white and subtitle-yellow (#ffd21f) palette, simple editorial shapes, soft light, '
     + 'large empty negative space in the center for a title, no text, no letters, no words, no logo, no watermark';
 }
-// 字卡動畫是時間的純函數，可逐格seek、匯出每一格都一致，不閃爍
+// 片頭標題斷行：平衡分行、每行不超過上限，長標題不再被預覽框切掉
+export function wrapTitleLines(title = '', maxPerLine = 11) {
+  const clean = cleanCueText(title).replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const chars = [...clean];
+  const max = Math.max(4, Math.floor(maxPerLine) || 11);
+  if (chars.length <= max) return [clean];
+  const lineCount = Math.ceil(chars.length / max);
+  const target = Math.ceil(chars.length / lineCount);
+  // 詞組邊界，斷行不要切開「文化資產」這種詞
+  let boundaries = new Set();
+  try {
+    let at = 0;
+    for (const part of new Intl.Segmenter('zh-Hant', { granularity: 'word' }).segment(clean)) {
+      at += [...part.segment].length; boundaries.add(at);
+    }
+  } catch { boundaries = new Set(); }
+  const lines = []; let rest = chars; let offset = 0;
+  while (rest.length > max) {
+    let cut = target;
+    // 優先在目標附近的詞組邊界或標點後斷，兩邊長度也要平衡
+    const candidates = [];
+    for (let i = 3; i <= Math.min(max, rest.length - 2); i++) {
+      const score = Math.abs(i - target)
+        - (boundaries.has(offset + i) ? 2.5 : 0)
+        - (/[，。、；：！？,.!?;:]/.test(rest[i - 1]) ? 2 : 0);
+      candidates.push([score, i]);
+    }
+    candidates.sort((a, b) => a[0] - b[0]);
+    if (candidates.length) cut = candidates[0][1];
+    if (rest.length - cut === 1) cut -= 1; // 不留孤字一行
+    lines.push(rest.slice(0, cut).join('').trim());
+    offset += cut;
+    rest = rest.slice(cut);
+    while (rest[0] === ' ') { rest = rest.slice(1); offset += 1; }
+  }
+  if (rest.length) lines.push(rest.join('').trim());
+  return lines.filter(Boolean);
+}
+// Logo動畫字卡是時間的純函數，可逐格seek、匯出每一格都一致，不閃爍
+// 順序：Logo標誌進場 → 品牌名與細線 → 標題逐行揭開 → 副標淡入
 export function titleCardFrame(progress = 1) {
   const p = Math.min(1, Math.max(0, Number(progress) || 0));
   const ease = (x) => { const t = Math.min(1, Math.max(0, x)); return 1 - (1 - t) * (1 - t); };
-  return { barRatio: ease(p / 0.35), highlightRatio: ease((p - 0.15) / 0.55),
-    titleAlpha: ease(p / 0.3), subAlpha: ease((p - 0.45) / 0.4), imageScale: 1.06 - 0.06 * ease(p) };
+  const back = (x) => { const t = Math.min(1, Math.max(0, x)); const c = 1.70158; return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2; };
+  return { barRatio: ease((p - 0.18) / 0.3), highlightRatio: ease((p - 0.3) / 0.45),
+    logoRatio: ease(p / 0.28), logoScale: Math.max(0, back(p / 0.32)),
+    brandAlpha: ease((p - 0.2) / 0.25), titleRatio: ease((p - 0.32) / 0.45),
+    titleAlpha: ease((p - 0.32) / 0.3), subAlpha: ease((p - 0.68) / 0.28),
+    imageScale: 1.06 - 0.06 * ease(p) };
+}
+// 標題第i行在整體進度下的揭開比例，逐行錯開
+export function titleLineRatio(progress = 1, index = 0, lineCount = 1) {
+  const p = Math.min(1, Math.max(0, Number(progress) || 0));
+  const span = 0.45 / Math.max(1, lineCount);
+  const t = Math.min(1, Math.max(0, (p - 0.32 - index * span * 0.7) / span));
+  return 1 - (1 - t) * (1 - t);
 }
 export function thumbnailTitle(cues, fileName = '') {
   const io = ruleBasedIntroOutro(cues, fileName);

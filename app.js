@@ -14,10 +14,10 @@ import {
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, EXPORT_VIDEO_SPEC, formatEta, wrapChineseText,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
-  normalizeBrandKit, introImagePrompt, titleCardFrame, thumbnailTitle, summarizeCues, transcriptParagraphs,
+  normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply,
-} from './lib.js?v=20261231-1545';
+} from './lib.js?v=20261231-1455';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -893,19 +893,44 @@ els.btnThumbnail?.addEventListener('click', () => {
   canvas.toBlob((blob) => { if (blob) download(blob, `${baseName()}-封面.png`); }, 'image/png');
   els.introStatus.textContent = state.introImage ? '封面好了，用AI生圖背景' : '封面好了，用字幕黃字卡';
 });
+let introPreviewTimers = [];
 els.btnPreviewIntro?.addEventListener('click', () => {
   const io = introOutroFor();
+  introPreviewTimers.forEach(clearTimeout); introPreviewTimers = [];
+  const logoSvg = `<svg class="intro-logo-svg" viewBox="0 0 96 72" fill="none" aria-hidden="true"><rect class="logo-frame" x="5" y="5" width="86" height="62" rx="14"/><path class="logo-line logo-line-a" d="M24 30h34"/><path class="logo-line logo-line-b" d="M24 45h48"/><path class="logo-play" d="M66 24l14 8-14 8z"/></svg>`;
   const show = (title, sub) => {
-    els.introOverlay.innerHTML = `<div class="intro-brand"></div><div class="intro-title"></div><div class="intro-sub"></div>`;
+    const lines = wrapTitleLines(title);
+    els.introOverlay.innerHTML = `<div class="intro-logo"></div><div class="intro-brand"></div><div class="intro-rule"></div><div class="intro-title"></div><div class="intro-sub"></div>`;
+    const logoBox = els.introOverlay.querySelector('.intro-logo');
+    if (state.assets.image?.src) {
+      const img = document.createElement('img');
+      img.className = 'intro-logo-img'; img.alt = ''; img.src = state.assets.image.src;
+      logoBox.append(img);
+    } else logoBox.innerHTML = logoSvg;
     els.introOverlay.querySelector('.intro-brand').textContent = brandKit().name;
-    els.introOverlay.style.backgroundImage = state.introImage ? `linear-gradient(rgba(0,0,0,.45),rgba(0,0,0,.45)),url(${state.introImage.src})` : '';
-    els.introOverlay.querySelector('.intro-title').textContent = title;
+    const titleBox = els.introOverlay.querySelector('.intro-title');
+    lines.forEach((line, i) => {
+      const row = document.createElement('div');
+      row.className = 'intro-line'; row.style.setProperty('--i', i);
+      const span = document.createElement('span'); span.textContent = line;
+      row.append(span); titleBox.append(row);
+    });
     els.introOverlay.querySelector('.intro-sub').textContent = sub;
+    els.introOverlay.style.backgroundImage = state.introImage ? `linear-gradient(rgba(0,0,0,.5),rgba(0,0,0,.5)),url(${state.introImage.src})` : '';
+    // 每次預覽都重播Logo動畫
+    els.introOverlay.classList.remove('playing');
     els.introOverlay.hidden = false;
+    void els.introOverlay.offsetWidth;
+    els.introOverlay.classList.add('playing');
   };
+  els.introStatus.textContent = '預覽播放中，先片頭再片尾';
   show(io.title, io.subtitle);
-  setTimeout(() => show(io.outro, ''), 1800);
-  setTimeout(() => { els.introOverlay.hidden = true; }, 3200);
+  introPreviewTimers.push(setTimeout(() => show(io.outro, ''), 2600));
+  introPreviewTimers.push(setTimeout(() => {
+    els.introOverlay.hidden = true;
+    els.introOverlay.classList.remove('playing');
+    els.introStatus.textContent = '預覽好了，匯出影片會帶同一個Logo動畫';
+  }, 4400));
 });
 
 function renderAssets() {
@@ -2571,41 +2596,92 @@ function drawBurnedSubtitle(ctx, canvas, cue, st) {
 function drawTitleCard(ctx, canvas, title, subtitle, progress = 1) {
   const brand = brandKit();
   const frame = titleCardFrame(progress);
-  ctx.fillStyle = brand.ink; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const W = canvas.width, H = canvas.height, cx = W / 2;
+  ctx.fillStyle = brand.ink; ctx.fillRect(0, 0, W, H);
   if (state.introImage) {
     const img = state.introImage;
-    const scale = Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight) * frame.imageScale;
+    const scale = Math.max(W / img.naturalWidth, H / img.naturalHeight) * frame.imageScale;
     const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
-    ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
-    ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+    ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, W, H);
   }
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.globalAlpha = frame.titleAlpha;
-  ctx.fillStyle = brand.accent;
-  ctx.font = `900 ${Math.round(canvas.height * 0.03)}px "Noto Sans TC", "PingFang TC", sans-serif`;
-  ctx.fillText(brand.name, canvas.width / 2, canvas.height * 0.3, canvas.width * 0.8);
-  ctx.globalAlpha = 1;
-  const lines = wrapChineseText(title || '', []).split('\n').filter(Boolean);
-  ctx.font = `800 ${Math.round(canvas.height * 0.062)}px "Noto Sans TC", "PingFang TC", sans-serif`;
-  lines.forEach((line, i) => {
-    const y = canvas.height * (0.46 + i * 0.09);
-    const tw = Math.min(ctx.measureText(line).width, canvas.width * 0.88);
-    // 字幕黃高亮像正在播放的字幕逐段掃過
+  // Logo標誌進場：外框縮放彈入、字幕線逐條長出來、播放三角淡入
+  const logoW = H * 0.19 * frame.logoScale, logoH = logoW * 0.75;
+  const logoY = H * 0.2;
+  ctx.save();
+  ctx.globalAlpha = frame.logoRatio;
+  if (state.assets.image?.naturalWidth) {
+    const img = state.assets.image;
+    const iw = Math.min(H * 0.22, logoW * 1.4) * (frame.logoScale || 0.001);
+    const ih = iw * img.naturalHeight / img.naturalWidth;
+    ctx.drawImage(img, cx - iw / 2, logoY - ih / 2, iw, ih);
+  } else if (logoW > 2) {
+    ctx.strokeStyle = brand.accent; ctx.lineWidth = Math.max(3, H * 0.008);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(cx - logoW / 2, logoY - logoH / 2, logoW, logoH, logoH * 0.22);
+    else ctx.rect(cx - logoW / 2, logoY - logoH / 2, logoW, logoH);
+    ctx.stroke();
+    const line = (y, len, ratio) => {
+      if (ratio <= 0) return;
+      ctx.beginPath();
+      ctx.moveTo(cx - logoW * 0.28, y);
+      ctx.lineTo(cx - logoW * 0.28 + logoW * len * ratio, y);
+      ctx.stroke();
+    };
+    line(logoY - logoH * 0.12, 0.38, Math.min(1, frame.logoRatio * 1.6));
+    line(logoY + logoH * 0.16, 0.54, Math.max(0, Math.min(1, frame.logoRatio * 1.6 - 0.35)));
+    ctx.globalAlpha = frame.logoRatio * Math.max(0, frame.logoRatio * 1.8 - 0.6);
     ctx.fillStyle = brand.accent;
-    ctx.fillRect(canvas.width / 2 - tw / 2 - 14, y - canvas.height * 0.045, (tw + 28) * frame.highlightRatio, canvas.height * 0.09);
-    ctx.globalAlpha = frame.titleAlpha;
-    ctx.fillStyle = frame.highlightRatio > 0.5 ? brand.ink : brand.paper;
-    ctx.fillText(line, canvas.width / 2, y, canvas.width * 0.88);
-    ctx.globalAlpha = 1;
-  });
+    ctx.beginPath();
+    ctx.moveTo(cx + logoW * 0.2, logoY - logoH * 0.3);
+    ctx.lineTo(cx + logoW * 0.36, logoY - logoH * 0.16);
+    ctx.lineTo(cx + logoW * 0.2, logoY - logoH * 0.02);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+  // 品牌名
+  ctx.globalAlpha = frame.brandAlpha;
   ctx.fillStyle = brand.accent;
-  ctx.fillRect(canvas.width * 0.44, canvas.height * (0.46 + lines.length * 0.09 + 0.01),
-    canvas.width * 0.12 * frame.barRatio, Math.max(3, canvas.height * 0.006));
+  ctx.font = `900 ${Math.round(H * 0.032)}px "Noto Sans TC", "PingFang TC", sans-serif`;
+  ctx.fillText(brand.name, cx, H * 0.335, W * 0.8);
+  ctx.globalAlpha = 1;
+  // 細線展開
+  ctx.fillStyle = brand.accent;
+  ctx.fillRect(cx - W * 0.05 * frame.barRatio, H * 0.372, W * 0.1 * frame.barRatio, Math.max(3, H * 0.006));
+  // 標題：平衡斷行、字級依最長行縮到放得下、逐行由下揭開加黃色掃過
+  const lines = wrapTitleLines(title || '');
+  let fontSize = H * 0.072;
+  const setFont = () => { ctx.font = `800 ${Math.round(fontSize)}px "Noto Sans TC", "PingFang TC", sans-serif`; };
+  setFont();
+  const widest = Math.max(1, ...lines.map((l) => ctx.measureText(l).width));
+  if (widest > W * 0.84) { fontSize *= (W * 0.84) / widest; setFont(); }
+  const lineH = fontSize * 1.32;
+  const titleTop = H * 0.44;
+  lines.forEach((line, i) => {
+    const ratio = titleLineRatio(progress, i, lines.length);
+    if (ratio <= 0) return;
+    const y = titleTop + lineH * (i + 0.5);
+    const tw = ctx.measureText(line).width;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(cx - tw / 2 - 16, y - lineH / 2, (tw + 32) * ratio, lineH);
+    ctx.clip();
+    ctx.fillStyle = brand.accent;
+    ctx.fillRect(cx - tw / 2 - 16, y - lineH / 2, (tw + 32) * Math.min(1, ratio * 1.15), lineH);
+    ctx.fillStyle = brand.ink;
+    ctx.fillText(line, cx, y + (1 - ratio) * lineH * 0.35);
+    ctx.restore();
+  });
   if (subtitle) {
+    const subLines = wrapTitleLines(subtitle, 18);
     ctx.globalAlpha = frame.subAlpha;
     ctx.fillStyle = brand.paper;
-    ctx.font = `700 ${Math.round(canvas.height * 0.034)}px "Noto Sans TC", "PingFang TC", sans-serif`;
-    ctx.fillText(subtitle, canvas.width / 2, canvas.height * (0.46 + lines.length * 0.09 + 0.07), canvas.width * 0.88);
+    ctx.font = `700 ${Math.round(H * 0.034)}px "Noto Sans TC", "PingFang TC", sans-serif`;
+    subLines.forEach((line, i) => {
+      ctx.fillText(line, cx, titleTop + lineH * lines.length + H * 0.055 + i * H * 0.05, W * 0.86);
+    });
     ctx.globalAlpha = 1;
   }
 }

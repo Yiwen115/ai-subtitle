@@ -1013,8 +1013,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1540'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1540"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1555'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1555"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1268,4 +1268,31 @@ check('酷炫電影Hero捲動敘事時間軸動畫',()=>{
   assert.ok(css.includes('prefers-reduced-motion'),'減少動態不亂動');
   assert.ok(app.includes('demoSweep')&&app.includes('stopDemoAuto'),'播放頭自動掃一拖就停');
   assert.ok(app.includes('IntersectionObserver')&&app.includes("classList.add('reveal')"),'捲動敘事JS');
+});
+
+check('編輯器電影感空狀態素材庫空軌道',()=>{
+  const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');
+  for(const id of ['preview-empty','media-bin-count','timeline-note'])assert.ok(html.includes(`id="${id}"`),id);
+  assert.ok(html.includes('尚未匯入影片')&&html.includes('素材庫')&&html.includes('匯入影片'));
+  assert.ok(app.includes('syncEditorEmptyState')&&app.includes("classList.toggle('editor-empty'"));
+  assert.ok(app.includes('media-bin-empty')&&app.includes('素材庫是空的'));
+  assert.ok(app.includes('loadMediaFiles')&&app.includes("addEventListener('drop'"),'預覽與素材庫可拖放匯入');
+  assert.ok(app.includes('emptyTimeline')&&app.includes('影片軌')&&app.includes('字幕軌')&&app.includes('聲音軌'),'空時間軸三軌');
+  assert.ok(app.includes('startEmptyTimelineAnimation')&&app.includes('performance.now() / 4200'),'空軌道播放頭動畫');
+  assert.ok(app.includes("classList.add('panel-switch')"),'面板切換動畫');
+  assert.ok(css.includes('.preview-empty{')&&css.includes('@keyframes preview-scan'),'暗預覽匯入提示');
+  assert.ok(css.includes('.media-bin-empty')&&css.includes('.media-card.current'),'素材庫空狀態與目前素材');
+  assert.ok(css.includes('@keyframes panel-in')&&css.includes('.editor.panel-switch'),'面板平滑切換');
+  assert.ok(css.includes('body:not(.wizard-mode) .workspace-timeline'),'深色時間軸');
+  assert.ok(css.includes('prefers-reduced-motion'),'減少動態');
+});
+
+check('威力導演式結構頂選單左素材室中預覽右檢查器底多軌',()=>{
+  const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');
+  assert.ok(css.includes('grid-template-areas:"rail media center inspector" "timeline timeline timeline timeline"'));
+  assert.ok(css.includes('.panel-left{grid-area:media')&&css.includes('.panel-right{grid-area:inspector'));
+  assert.ok(css.includes('body:not(.wizard-mode) .steps{display:block}'),'頂部選單');
+  assert.ok(css.includes('--media-w:272px'),'左素材室寬度');
 });

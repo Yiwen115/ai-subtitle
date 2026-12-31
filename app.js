@@ -17,7 +17,7 @@ import {
   normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply,
-} from './lib.js?v=20261231-1540';
+} from './lib.js?v=20261231-1555';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -54,6 +54,7 @@ const els = {
   assetImage: $('asset-image-input'), assetPosition: $('asset-position'), assetSize: $('asset-size'),
   assetMusic: $('asset-music-input'), musicVolume: $('music-volume'),
   assetClip: $('asset-clip-input'), assetList: $('asset-list'),
+  previewEmpty: $('preview-empty'), mediaBinCount: $('media-bin-count'), timelineNote: $('timeline-note'),
 };
 
 const state = {
@@ -109,6 +110,8 @@ function setMobileTab(tab) {
   });
   const target = { material: 'step-upload', proof: 'step-proof', review: 'step-review', export: 'step-export' }[tab];
   if (target) openStep(target);
+  const editor = document.querySelector('.editor');
+  if (editor) { editor.classList.remove('panel-switch'); void editor.offsetWidth; editor.classList.add('panel-switch'); }
 }
 document.querySelectorAll('.tabbar [data-tab]').forEach((b) => {
   b.addEventListener('click', () => setMobileTab(b.dataset.tab));
@@ -116,6 +119,27 @@ document.querySelectorAll('.tabbar [data-tab]').forEach((b) => {
 document.querySelector('.timeline')?.addEventListener('toggle', (e) => {
   if (e.target.open && typeof drawWaveform === 'function') drawWaveform();
 });
+// 無影片空狀態：像威力導演先看到暗預覽、素材庫與空軌道，匯入後才亮起
+function syncEditorEmptyState() {
+  const hasVideo = Boolean(state.currentFile);
+  if (els.previewEmpty) els.previewEmpty.hidden = hasVideo;
+  document.body.classList.toggle('editor-has-video', hasVideo);
+  document.body.classList.toggle('editor-empty', !hasVideo);
+  if (els.mediaBinCount) els.mediaBinCount.textContent = `${state.files.length}個素材`;
+  if (els.timelineNote) els.timelineNote.textContent = hasVideo || state.cues.length ? '拖字幕塊改時間' : '匯入影片後，素材會出現在時間軸';
+  if (!hasVideo) startEmptyTimelineAnimation();
+}
+let emptyTimelineRaf = 0;
+function startEmptyTimelineAnimation() {
+  if (emptyTimelineRaf || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const tick = () => {
+    emptyTimelineRaf = 0;
+    if (document.body.classList.contains('wizard-mode') || state.currentFile || state.cues.length) return;
+    if (typeof drawWaveform === 'function') drawWaveform();
+    emptyTimelineRaf = requestAnimationFrame(tick);
+  };
+  emptyTimelineRaf = requestAnimationFrame(tick);
+}
 
 // ---------- 簡轉繁（本機OpenCC，lib.js靜態載入） ----------
 function toTraditional(text) {
@@ -365,22 +389,37 @@ els.btnRestore.addEventListener('click', () => {
 });
 
 // ---------- 檔案選擇 ----------
-els.fileInput.addEventListener('change', () => {
-  if (state.autoRunning || state.transcribing) return;
-  state.files = [...els.fileInput.files];
+function loadMediaFiles(files) {
+  if (state.autoRunning || state.transcribing || !files.length) return;
+  state.files = [...files];
   state.results = state.files.map(blankResult);
   state.autoPaused = false;
   state.autoNextIndex = 0;
   renderFileQueue();
   renderExportList();
-  if (state.files.length) selectFile(state.files[0], 0);
-});
+  selectFile(state.files[0], 0);
+}
+els.fileInput.addEventListener('change', () => loadMediaFiles(els.fileInput.files));
+for (const zone of [els.previewEmpty, els.fileQueue]) {
+  zone?.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('drag-over'); });
+  zone?.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+  zone?.addEventListener('drop', (e) => {
+    e.preventDefault(); zone.classList.remove('drag-over');
+    loadMediaFiles([...e.dataTransfer.files].filter((f) => /^(video|audio)\//.test(f.type)));
+  });
+}
 function renderFileQueue() {
   els.fileQueue.innerHTML = '';
+  if (!state.files.length) {
+    const empty = document.createElement('div');
+    empty.className = 'media-bin-empty';
+    empty.innerHTML = '<span aria-hidden="true">＋</span><strong>素材庫是空的</strong><small>匯入影片後會顯示在這裡</small>';
+    els.fileQueue.appendChild(empty);
+  }
   state.files.forEach((file, i) => {
     const result = state.results[i] || blankResult(file);
     const row = document.createElement('div');
-    row.className = 'file-row';
+    row.className = 'file-row media-card' + (state.currentIndex === i ? ' current' : '');
     const btn = document.createElement('button');
     btn.className = 'file-main' + (state.currentIndex === i ? ' current' : '');
     btn.textContent = `${i + 1}、${file.name}（${(file.size / 1024 / 1024).toFixed(1)}MB）`;
@@ -410,6 +449,7 @@ function renderFileQueue() {
     }
     els.fileQueue.appendChild(row);
   });
+  syncEditorEmptyState();
 }
 function selectFile(file, index = state.files.indexOf(file)) {
   const sameFile = state.currentFile === file && state.currentIndex === index;
@@ -1079,14 +1119,15 @@ function drawWaveform() {
   const { start, span, duration } = waveView();
   const xOf = (t) => (t - start) / span * width;
   // 軌道底色：尺規18、影片30、字幕38、聲音46
-  ctx.fillStyle = '#eeeeea'; ctx.fillRect(0, 0, width, 18);
-  ctx.fillStyle = '#f7f7f4'; ctx.fillRect(0, videoY, width, videoH);
-  ctx.fillStyle = '#fff8d6'; ctx.fillRect(0, subY, width, subH);
-  ctx.fillStyle = '#f2f2ee'; ctx.fillRect(0, audioY, width, audioH);
-  ctx.strokeStyle = '#d8d8d2';
+  const emptyTimeline = !duration && !state.cues.length;
+  ctx.fillStyle = '#15151a'; ctx.fillRect(0, 0, width, 18);
+  ctx.fillStyle = '#1d1d24'; ctx.fillRect(0, videoY, width, videoH);
+  ctx.fillStyle = '#24221a'; ctx.fillRect(0, subY, width, subH);
+  ctx.fillStyle = '#191d24'; ctx.fillRect(0, audioY, width, audioH);
+  ctx.strokeStyle = '#34343e';
   [videoY, subY, audioY].forEach((y) => { ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(width, y + 0.5); ctx.stroke(); });
   // 尺規
-  ctx.fillStyle = '#666'; ctx.strokeStyle = '#bbb'; ctx.font = '11px sans-serif';
+  ctx.fillStyle = '#9a9aa5'; ctx.strokeStyle = '#454552'; ctx.font = '11px sans-serif';
   const tick = span <= 30 ? 5 : span <= 90 ? 10 : span <= 240 ? 30 : 60;
   for (let t = Math.ceil(start / tick) * tick; t <= start + span; t += tick) {
     const x = xOf(t);
@@ -1098,8 +1139,10 @@ function drawWaveform() {
     const vx = Math.max(0, xOf(0));
     const vw = Math.min(width, xOf(duration)) - vx;
     if (vw > 2) {
-      ctx.fillStyle = '#191919'; ctx.fillRect(vx, videoY + 4, vw, Math.max(16, videoH - 8));
-      ctx.strokeStyle = '#191919'; ctx.strokeRect(vx + 0.5, videoY + 4.5, Math.max(2, vw - 1), Math.max(15, videoH - 9));
+      const videoGrad = ctx.createLinearGradient(vx, videoY, vx + vw, videoY);
+      videoGrad.addColorStop(0, '#34343e'); videoGrad.addColorStop(1, '#17171d');
+      ctx.fillStyle = videoGrad; ctx.fillRect(vx, videoY + 4, vw, Math.max(16, videoH - 8));
+      ctx.strokeStyle = '#ffd21f'; ctx.strokeRect(vx + 0.5, videoY + 4.5, Math.max(2, vw - 1), Math.max(15, videoH - 9));
       ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif';
       const name = state.currentFile ? state.currentFile.name : '影片';
       if (vw > 60) ctx.fillText(name.slice(0, Math.floor(vw / 8)), vx + 6, videoY + videoH / 2 + 4);
@@ -1123,7 +1166,7 @@ function drawWaveform() {
   });
   // 聲音軌波形，無音訊時只剩中線
   if (state.peaks && state.peaks.length) {
-    ctx.strokeStyle = '#555'; ctx.beginPath();
+    ctx.strokeStyle = '#8fc7e8'; ctx.beginPath();
     for (let x = 0; x < width; x++) {
       const t = start + x / width * span;
       const idx = Math.min(state.peaks.length - 1, Math.max(0, Math.floor(t / duration * state.peaks.length)));
@@ -1132,7 +1175,19 @@ function drawWaveform() {
     }
     ctx.stroke();
   } else {
-    ctx.strokeStyle = '#bbb'; ctx.beginPath(); ctx.moveTo(0, audioY + audioH / 2); ctx.lineTo(width, audioY + audioH / 2); ctx.stroke();
+    ctx.strokeStyle = '#3d4b5c'; ctx.beginPath(); ctx.moveTo(0, audioY + audioH / 2); ctx.lineTo(width, audioY + audioH / 2); ctx.stroke();
+  }
+  if (emptyTimeline) {
+    ctx.save();
+    ctx.setLineDash([6, 5]); ctx.strokeStyle = 'rgba(255,210,31,.42)'; ctx.fillStyle = 'rgba(255,255,255,.34)';
+    ctx.font = '12px sans-serif';
+    [[videoY, videoH, '影片軌'], [subY, subH, '字幕軌'], [audioY, audioH, '聲音軌']].forEach(([y, h, label]) => {
+      ctx.strokeRect(14.5, y + 5.5, Math.max(80, width * 0.42), Math.max(14, h - 11));
+      ctx.fillText(label, 24, y + h / 2 + 4);
+    });
+    ctx.setLineDash([]); ctx.fillStyle = 'rgba(255,255,255,.5)';
+    ctx.fillText('匯入影片後，素材會出現在這裡', Math.min(width - 190, width * 0.52), subY + subH / 2 + 4);
+    ctx.restore();
   }
   // 自然切段線
   currentParts().slice(1).forEach((part) => {
@@ -1156,13 +1211,16 @@ function drawWaveform() {
     }
   }
   // 播放頭
-  const px = xOf(els.video.currentTime || 0);
+  const px = emptyTimeline && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? (performance.now() / 4200 % 1) * width : xOf(els.video.currentTime || 0);
   if (px >= 0 && px <= width) {
-    ctx.strokeStyle = '#e4572e'; ctx.lineWidth = 2;
+    ctx.save(); ctx.shadowColor = '#ffd21f'; ctx.shadowBlur = 12;
+    ctx.strokeStyle = '#ffd21f'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, height); ctx.stroke();
     ctx.lineWidth = 1;
-    ctx.fillStyle = '#e4572e';
+    ctx.fillStyle = '#ffd21f';
     ctx.beginPath(); ctx.moveTo(px - 6, 0); ctx.lineTo(px + 6, 0); ctx.lineTo(px, 9); ctx.closePath(); ctx.fill();
+    ctx.restore();
   }
   els.waveTime.textContent = `${formatClock(els.video.currentTime || 0)} / ${formatClock(duration)}`;
 }
@@ -3029,6 +3087,7 @@ function renderAll() {
   renderExportList();
   els.btnRestore.disabled = state.originalCues.length === 0;
   updateBusyButtons();
+  syncEditorEmptyState();
 }
 applyExportMode();
 renderAll();
@@ -3059,7 +3118,7 @@ wizardEls.toggle?.addEventListener('click', () => {
   document.body.classList.toggle('wizard-mode', !toEditor);
   wizardEls.toggle.textContent = toEditor ? '回到步驟' : '編輯';
   placePreview();
-  if (toEditor) drawWaveform();
+  if (toEditor) { drawWaveform(); syncEditorEmptyState(); }
   window.scrollTo({ top: 0 });
 });
 let wizardBlock = 'caption';

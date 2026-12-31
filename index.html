@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1540">
-<link rel="modulepreload" href="lib.js?v=20261231-1540">
+<link rel="stylesheet" href="styles.css?v=20261231-1555">
+<link rel="modulepreload" href="lib.js?v=20261231-1555">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -132,6 +132,12 @@
     <div class="preview-stage">
       <div class="preview-wrap">
         <video id="video" controls playsinline preload="metadata"></video>
+        <div id="preview-empty" class="preview-empty">
+          <svg class="preview-empty-logo" viewBox="0 0 96 72" fill="none" aria-hidden="true"><rect x="8" y="10" width="80" height="52" rx="10"/><path d="m42 26 18 10-18 10z"/><path d="M24 52h22M24 44h14"/></svg>
+          <strong>尚未匯入影片</strong>
+          <span>把影片拖到這裡，或從素材庫匯入</span>
+          <div class="preview-empty-actions"><label class="preview-import primary" for="file-input">匯入影片</label><label class="preview-import" for="import-input">匯入字幕</label></div>
+        </div>
         <div id="subtitle-overlay" aria-live="off"></div>
         <img id="asset-overlay" alt="" hidden>
         <div id="intro-overlay" hidden></div>
@@ -148,11 +154,12 @@
 
   <aside id="step-upload" class="panel panel-left inspector" aria-label="素材檢查器">
     <div class="panel-body">
+      <div class="media-bin-head"><strong>素材庫</strong><span id="media-bin-count">0個素材</span></div>
       <input id="file-input" class="visually-hidden" type="file" accept="video/*,audio/*" multiple>
-      <label class="drop-btn" for="file-input">選影片</label>
+      <label class="drop-btn" for="file-input">匯入影片</label>
       <label class="drop-btn secondary" for="import-input">匯入字幕</label>
       <input id="import-input" class="visually-hidden" type="file" accept=".srt,.vtt,.ass,.ssa,.txt">
-      <div id="file-queue" class="file-queue"></div>
+      <div id="file-queue" class="file-queue media-bin" aria-label="素材庫"></div>
       <p id="file-info" class="note"></p>
             <div id="part-list" class="part-list" aria-label="分段"></div>
       <button id="btn-ai-edit" class="primary big" disabled>AI剪片</button>
@@ -357,7 +364,7 @@
     <details class="timeline workspace-timeline" open aria-label="時間軸">
       <summary>時間軸</summary>
       <div class="timeline-bar">
-        <span class="note">拖字幕塊改時間</span>
+        <span class="note" id="timeline-note">拖字幕塊改時間</span>
         <label class="note zoom">縮放<input id="wave-window" type="range" min="15" max="300" step="15" value="60"></label>
         <span id="wave-time" class="note"></span><button id="btn-reset-layout" type="button" class="layout-reset">重設版面</button>
       </div>
@@ -375,6 +382,6 @@
   <div class="splitter splitter-h" id="splitter-h" role="separator" aria-orientation="horizontal" aria-label="拖曳調整時間軸高度" tabindex="0" title="拖曳調整時間軸高度，雙擊重設"></div>
 </main>
 
-<script type="module" src="app.js?v=20261231-1540"></script>
+<script type="module" src="app.js?v=20261231-1555"></script>
 </body>
 </html>

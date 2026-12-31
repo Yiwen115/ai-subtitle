@@ -13,6 +13,7 @@ import {
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, formatEta, wrapChineseText,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
+  normalizeExportMode, exportModePlan,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -37,6 +38,7 @@ const els = {
   btnExportVideo: $('btn-export-video'), btnCancelVideo: $('btn-cancel-video'),
   videoExportStatus: $('video-export-status'), videoExportResult: $('video-export-result'),
   partList: $('part-list'), partExportList: $('part-export-list'),
+  btnModeTogether: $('btn-mode-together'), btnModeSeparate: $('btn-mode-separate'), exportModeNote: $('export-mode-note'),
   btnAiEdit: $('btn-ai-edit'), aiPlan: $('ai-plan'), aiTrim: $('ai-trim-silence'), btnAiExport: $('btn-ai-export'),
   introEnabled: $('intro-enabled'), introTitle: $('intro-title'), introSubtitle: $('intro-subtitle'),
   outroText: $('outro-text'), btnAiIntro: $('btn-ai-intro'), btnPreviewIntro: $('btn-preview-intro'),
@@ -62,6 +64,7 @@ const state = {
   pendingCorrection: null, exportingVideo: false, cancelVideoExport: false, lastOverlayText: null,
   parts: [], blocks: [], silences: [], aiEditPlan: null, completingFilm: false,
   assets: { image: null, imageName: '', musicFile: null, musicUrl: null, clips: [] },
+  exportMode: (() => { try { return normalizeExportMode(localStorage.getItem('ai-subtitle:export-mode')); } catch { return 'together'; } })(),
 };
 
 // ---------- 步驟導覽與區塊展開 ----------
@@ -286,7 +289,8 @@ for (const input of [els.langEn, els.langTh]) {
   input.addEventListener('change', () => {
     try { localStorage.setItem('ai-subtitle:translation-targets', JSON.stringify(translationTargets())); } catch {}
     refreshTranslationIssues();
-    renderAll();
+    applyExportMode();
+renderAll();
 applyOverlayStyle();
 drawWaveform();
     updateBusyButtons();
@@ -501,6 +505,23 @@ function currentParts() {
   const total = timelineDuration();
   return total > 600 ? planNaturalParts(total, { silences: state.silences, cues: state.cues }) : [];
 }
+function exportPlan() { return exportModePlan(state.exportMode); }
+function applyExportMode() {
+  const plan = exportPlan();
+  els.btnModeTogether?.setAttribute('aria-pressed', String(plan.mode === 'together'));
+  els.btnModeSeparate?.setAttribute('aria-pressed', String(plan.mode === 'separate'));
+  if (els.exportModeNote) els.exportModeNote.textContent = plan.burnSubtitles
+    ? '字幕燒進影片，另附SRT' : '乾淨影片不燒字幕，SRT分開下載';
+  if (els.btnAiExport) els.btnAiExport.textContent = plan.burnSubtitles ? '匯出剪好影片+字幕' : '匯出乾淨影片+SRT';
+  if (els.btnExportVideo) els.btnExportVideo.textContent = plan.burnSubtitles ? '匯出字幕版影片' : '匯出乾淨影片';
+}
+function setExportMode(mode) {
+  state.exportMode = normalizeExportMode(mode);
+  try { localStorage.setItem('ai-subtitle:export-mode', state.exportMode); } catch {}
+  applyExportMode(); renderParts(); updateBusyButtons();
+}
+els.btnModeTogether?.addEventListener('click', () => setExportMode('together'));
+els.btnModeSeparate?.addEventListener('click', () => setExportMode('separate'));
 function renderParts() {
   const parts = currentParts();
   if (els.partList) {
@@ -520,43 +541,85 @@ function renderParts() {
   }
   if (els.partExportList) {
     els.partExportList.innerHTML = '';
-    if (parts.length > 1) {
-      parts.forEach((part) => {
-        const row = document.createElement('div');
-        row.className = 'part-export-row';
-        const label = document.createElement('span');
-        label.textContent = `第${part.index}段 ${formatClock(part.start)}-${formatClock(part.end)}`;
-        row.appendChild(label);
-        const together = document.createElement('button');
-        together.className = 'primary';
-        together.textContent = `第${part.index}段影片+字幕`;
-        together.disabled = !cuesForPart(state.cues, part).length || state.exportingVideo;
-        together.addEventListener('click', () => exportPartTogether(part));
-        row.appendChild(together);
+    const plan = exportPlan();
+    const makeRow = (labelText, mainText, onMain, mainDisabled, extras) => {
+      const row = document.createElement('div');
+      row.className = 'part-export-row';
+      const label = document.createElement('span');
+      label.textContent = labelText;
+      row.appendChild(label);
+      const main = document.createElement('button');
+      main.className = 'primary';
+      main.textContent = mainText;
+      main.disabled = mainDisabled;
+      main.addEventListener('click', onMain);
+      row.appendChild(main);
+      extras(row);
+      els.partExportList.appendChild(row);
+    };
+    // 整支：一起=燒字幕影片+SRT，分開=乾淨影片+SRT
+    makeRow('整支',
+      plan.burnSubtitles ? '整支影片+字幕' : '整支乾淨影片+SRT',
+      () => exportWhole(),
+      !state.cues.length || state.exportingVideo,
+      (row) => {
         const srt = document.createElement('button');
-        srt.className = 'small';
-        srt.textContent = '只要SRT';
-        srt.disabled = !cuesForPart(state.cues, part).length;
-        srt.addEventListener('click', () => downloadPartSrt(part));
+        srt.className = 'small'; srt.textContent = '只要SRT';
+        srt.disabled = !state.cues.length;
+        srt.addEventListener('click', () => downloadWholeSrt());
         row.appendChild(srt);
-        for (const lang of ['en', 'th']) {
-          if (!cuesForPart(state.cues, part).some((cue) => cue.translations?.[lang])) continue;
-          const bilingual = document.createElement('button');
-          bilingual.className = 'small';
-          bilingual.textContent = `${TRANSLATION_LANGUAGES[lang].pairLabel}SRT`;
-          bilingual.addEventListener('click', () => downloadPartSrt(part, lang));
-          row.appendChild(bilingual);
-        }
         const videoBtn = document.createElement('button');
         videoBtn.className = 'small';
-        videoBtn.textContent = '只要影片';
+        videoBtn.textContent = plan.burnSubtitles ? '只要字幕版影片' : '只要乾淨影片';
         videoBtn.disabled = !state.currentFile || state.exportingVideo;
-        videoBtn.addEventListener('click', () => exportBurnedVideo(part));
+        videoBtn.addEventListener('click', () => exportBurnedVideo());
         row.appendChild(videoBtn);
-        els.partExportList.appendChild(row);
+      });
+    if (parts.length > 1) {
+      parts.forEach((part) => {
+        makeRow(`第${part.index}段 ${formatClock(part.start)}-${formatClock(part.end)}`,
+          plan.burnSubtitles ? `第${part.index}段影片+字幕` : `第${part.index}段乾淨影片+SRT`,
+          () => exportPartTogether(part),
+          !cuesForPart(state.cues, part).length || state.exportingVideo,
+          (row) => {
+            const srt = document.createElement('button');
+            srt.className = 'small'; srt.textContent = '只要SRT';
+            srt.disabled = !cuesForPart(state.cues, part).length;
+            srt.addEventListener('click', () => downloadPartSrt(part));
+            row.appendChild(srt);
+            for (const lang of ['en', 'th']) {
+              if (!cuesForPart(state.cues, part).some((cue) => cue.translations?.[lang])) continue;
+              const bilingual = document.createElement('button');
+              bilingual.className = 'small';
+              bilingual.textContent = `${TRANSLATION_LANGUAGES[lang].pairLabel}SRT`;
+              bilingual.addEventListener('click', () => downloadPartSrt(part, lang));
+              row.appendChild(bilingual);
+            }
+            const videoBtn = document.createElement('button');
+            videoBtn.className = 'small';
+            videoBtn.textContent = plan.burnSubtitles ? '只要字幕版影片' : '只要乾淨影片';
+            videoBtn.disabled = !state.currentFile || state.exportingVideo;
+            videoBtn.addEventListener('click', () => exportBurnedVideo(part));
+            row.appendChild(videoBtn);
+          });
       });
     }
   }
+}
+function downloadWholeSrt() {
+  convertAllTraditional();
+  const file = srtDownload(state.cues, state.currentFile?.name || state.importedName || '字幕');
+  download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
+}
+async function exportWhole() {
+  if (!state.cues.length) { els.exportNote.textContent = '先產生或匯入字幕'; return; }
+  downloadWholeSrt();
+  if (!state.currentFile) {
+    els.exportNote.textContent = '整支SRT已下載，選影片才能匯出影片';
+    return;
+  }
+  els.exportNote.textContent = exportPlan().burnSubtitles ? '整支SRT已下載，字幕版影片匯出中' : '整支SRT已下載，乾淨影片匯出中';
+  await exportBurnedVideo();
 }
 function downloadPartSrt(part, lang = null) {
   convertAllTraditional();
@@ -577,7 +640,7 @@ async function exportPartTogether(part) {
     document.querySelector('.panel-left')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;
   }
-  els.exportNote.textContent = `第${part.index}段SRT已下載，影片匯出中`;
+  els.exportNote.textContent = exportPlan().burnSubtitles ? `第${part.index}段SRT已下載，字幕版影片匯出中` : `第${part.index}段SRT已下載，乾淨影片匯出中`;
   await exportBurnedVideo(part);
 }
 
@@ -727,7 +790,7 @@ async function completeFilm() {
     setProgress('3/5 AI剪片', 0.55);
     const plan = renderAiPlan();
     const qa = verifyAiEdit(plan);
-    setProgress('4/5 燒字幕匯出', 0.65);
+    setProgress(exportPlan().burnSubtitles ? '4/5 燒字幕匯出' : '4/5 乾淨影片+SRT匯出', 0.65);
     const ok = await exportAiEditAll();
     if (!ok) { setProgress('匯出未完成', null); return; }
     setProgress(qa.ok ? '5/5 完成，驗收通過' : `5/5 完成，驗收待確認${qa.warnings.length}項`, 1);
@@ -1689,7 +1752,7 @@ function renderCues() {
   $('btn-export-original-srt').disabled = !(has || state.preTrimCues.length || state.originalCues.length);
   $('btn-export-vtt').disabled = !has;
   $('btn-export-txt').disabled = !has;
-  els.btnExportVideo.disabled = !has || !state.currentFile || state.exportingVideo;
+  els.btnExportVideo.disabled = !state.currentFile || state.exportingVideo || (exportPlan().burnSubtitles && !has);
   if (!has) {
     els.cueList.innerHTML = '<p class="empty">無字幕</p>';
     updateBusyButtons();
@@ -2263,7 +2326,8 @@ function drawAssetOverlay(ctx, canvas) {
   ctx.drawImage(img, x, y, w, h);
 }
 async function exportBurnedVideo(part = null, aiPart = null) {
-  if (state.exportingVideo || !state.currentFile || !state.cues.length) return false;
+  const burnSubtitles = exportPlan().burnSubtitles;
+  if (state.exportingVideo || !state.currentFile || (burnSubtitles && !state.cues.length)) return false;
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
     els.videoExportStatus.textContent = '此瀏覽器不支援匯出影片，換Chrome試試';
     return false;
@@ -2371,7 +2435,7 @@ async function exportBurnedVideo(part = null, aiPart = null) {
           const cue = aiPart
             ? displayCueAt(aiPart.cues, editedMainTime())
             : displayCueAt(state.cues, video.currentTime);
-          drawBurnedSubtitle(ctx, canvas, cue, st);
+          if (burnSubtitles) drawBurnedSubtitle(ctx, canvas, cue, st);
         }
         drawAssetOverlay(ctx, canvas);
       }
@@ -2416,8 +2480,9 @@ async function exportBurnedVideo(part = null, aiPart = null) {
     const ext = type.includes('mp4') ? 'mp4' : 'webm';
     const blob = new Blob(chunks, { type });
     const url = URL.createObjectURL(blob);
-    const filename = aiPart ? `${baseName()}-AI剪片第${part.index}段.${ext}`
-      : part ? `${baseName()}-第${part.index}段-字幕版.${ext}` : `${baseName()}-字幕版.${ext}`;
+    const suffix = exportPlan().videoSuffix;
+    const filename = aiPart ? `${baseName()}-AI剪片第${part.index}段-${suffix}.${ext}`
+      : part ? `${baseName()}-第${part.index}段-${suffix}.${ext}` : `${baseName()}-${suffix}.${ext}`;
     const preview = document.createElement('video');
     preview.controls = true; preview.playsInline = true; preview.src = url;
     const link = document.createElement('a');
@@ -2433,7 +2498,7 @@ async function exportBurnedVideo(part = null, aiPart = null) {
   } finally {
     state.exportingVideo = false;
     els.btnCancelVideo.disabled = true;
-    els.btnExportVideo.disabled = !(state.cues.length && state.currentFile);
+    els.btnExportVideo.disabled = !(state.currentFile && (state.cues.length || !exportPlan().burnSubtitles));
     if (els.btnAiExport) els.btnAiExport.disabled = !state.currentFile;
     renderParts();
     URL.revokeObjectURL(sourceUrl);
@@ -2452,6 +2517,7 @@ function renderAll() {
   els.btnRestore.disabled = state.originalCues.length === 0;
   updateBusyButtons();
 }
+applyExportMode();
 renderAll();
 applyOverlayStyle();
 drawWaveform();

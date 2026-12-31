@@ -96,3 +96,4 @@ AI剪片超過10分鐘平均切上下集，切點優先教學邏輯交界（講�
 只借概念與版面安排，未複製任何專案程式碼或素材：ffmpeg-skill的本機剪停頓與完成後驗收、subedit（MIT）與OpenCut（MIT）的字幕列表加預覽加時間軸、auto-subtitle的瀏覽器端Whisper流程、thiagoalbrecht/weave（MIT）以JSON描述時間軸組成再轉ffmpeg指令（本網站的AI剪片計畫就是同類的段落與保留段清單）、ffmpeg-webCLI的Logo疊加與混音概念（該專案為GPL，未複製）、Viz的ffmpeg.wasm多軌概念
 
 FFmpeg.wasm評估後未導入：@ffmpeg/ffmpeg包裝層為MIT，但實際編解碼的@ffmpeg/core為GPL-2.0-or-later，導入需承擔GPL義務，core約31MB下載，輸入與輸出都放WASM記憶體、長影片易爆，多執行緒版core-mt需要COOP/COEP跨源隔離標頭、GitHub Pages無法設定，只能用單執行緒版，速度未必比即時錄製快多少，燒字幕還需另外載入中文字型，因此維持canvas加MediaRecorder匯出為正式路徑，免費、無授權風險、失敗原因單純，之後若自架且能設標頭再評估FFmpeg.wasm加速
+- 匯出模式：一起模式字幕燒進影片另附SRT，分開模式匯出乾淨影片不燒字幕、SRT分開下載，整支與每段都有，完成一部片與AI剪片匯出都照所選模式，選擇會記住

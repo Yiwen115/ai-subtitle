@@ -201,6 +201,11 @@
     <details id="step-export" class="step-details" open>
       <summary>分段匯出</summary>
       <div class="panel-body">
+        <div class="export-mode" role="group" aria-label="匯出模式">
+          <button id="btn-mode-together" type="button" aria-pressed="true">一起模式</button>
+          <button id="btn-mode-separate" type="button" aria-pressed="false">分開模式</button>
+        </div>
+        <p id="export-mode-note" class="note">字幕燒進影片，另附SRT</p>
         <div id="part-export-list" class="part-export-list" aria-label="分段匯出"></div>
         <p id="export-note" class="note"></p>
         <details class="fold more">

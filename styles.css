@@ -173,6 +173,9 @@ mark.term{background:var(--term-bg);color:#a9e5c3;padding:0 2px}
 /* 分段 */
 .part-list{display:grid;gap:8px;margin:14px 0}
 .part-btn{width:100%;justify-content:flex-start;font-variant-numeric:tabular-nums}
+.export-mode{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.export-mode button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:800}
+#export-mode-note{margin:8px 0 14px}
 .part-export-list{display:grid;gap:16px}
 .part-export-row{display:grid;gap:8px;padding-bottom:16px;border-bottom:1px solid var(--line)}
 .part-export-row:last-child{border-bottom:none}

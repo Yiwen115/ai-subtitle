@@ -2223,3 +2223,14 @@ export function ruleBasedIntroOutro(cues, fileName = '', partIndex = 1, partCoun
   const outro = partCount > 1 && partIndex < partCount ? '下集見' : '謝謝觀看';
   return normalizeIntroOutro({ enabled: true, title, subtitle, outro, introSeconds: 3, outroSeconds: 3 });
 }
+
+// ---------- 匯出模式：一起燒字幕／分開乾淨影片+SRT ----------
+export function normalizeExportMode(mode) {
+  return mode === 'separate' || mode === '分開' || mode === '分開模式' ? 'separate' : 'together';
+}
+export function exportModePlan(mode) {
+  const m = normalizeExportMode(mode);
+  return m === 'separate'
+    ? { mode: m, burnSubtitles: false, separateSrt: true, videoSuffix: '乾淨版', label: '分開模式' }
+    : { mode: m, burnSubtitles: true, separateSrt: true, videoSuffix: '字幕版', label: '一起模式' };
+}

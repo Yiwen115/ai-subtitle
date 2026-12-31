@@ -17,6 +17,7 @@ import {
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
+  normalizeExportMode, exportModePlan,
 } from './lib.js';
 
 let passed = 0;
@@ -893,6 +894,26 @@ check('片頭片尾規則產生與位移', () => {
   }
   assert.ok(html.includes('完成一部片') && html.includes('AI剪片'));
   assert.ok(app.includes('completeFilm') && app.includes('drawTitleCard') && app.includes('drawAssetOverlay'));
+});
+
+
+check('匯出模式一起燒字幕、分開乾淨影片+SRT', () => {
+  assert.equal(normalizeExportMode('separate'), 'separate');
+  assert.equal(normalizeExportMode('分開模式'), 'separate');
+  assert.equal(normalizeExportMode('亂寫'), 'together');
+  assert.equal(exportModePlan('together').burnSubtitles, true);
+  assert.equal(exportModePlan('together').videoSuffix, '字幕版');
+  const sep = exportModePlan('separate');
+  assert.equal(sep.burnSubtitles, false);
+  assert.equal(sep.separateSrt, true);
+  assert.equal(sep.videoSuffix, '乾淨版');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(html.includes('一起模式') && html.includes('分開模式'));
+  assert.ok(app.includes('整支乾淨影片+SRT'), '整支也要分開模式');
+  assert.ok(app.includes('段乾淨影片+SRT'), '每段也要分開模式');
+  assert.ok(app.includes('if (burnSubtitles) drawBurnedSubtitle'), '分開模式不能燒字幕');
+  assert.ok(app.includes("exportPlan().burnSubtitles ? '4/5 燒字幕匯出'"), '完成一部片要尊重模式');
 });
 
 await Promise.all(pendingChecks);

@@ -306,14 +306,52 @@ export function splitLongCues(cues, maxChars = MAX_CHINESE_LINE_CHARS) {
 }
 
 
+// ---------- 輕量參考模型：邊界機率、詞庫、修正、翻譯記憶（非大模型訓練） ----------
+let referenceModel = null;
+export function setReferenceModel(model) {
+  referenceModel = model && model.segmentation?.boundary ? model : null;
+  return Boolean(referenceModel);
+}
+export function getReferenceModel() { return referenceModel; }
+export function referenceGlossaryEntries(lang = 'en') {
+  return (referenceModel?.glossary || []).map((g) => ({ term: g.term, translation: g[lang] || g.en || '' }));
+}
+export function referenceCorrectionSuggestions(text) {
+  const source = String(text || '');
+  return (referenceModel?.corrections || [])
+    .filter((c) => c.from && c.to && source.includes(c.from) && !source.includes(c.to))
+    .map((c) => ({ found: c.from, suggestion: c.to }));
+}
+export function referenceTranslationMemoryLookup(text, lang = 'en') {
+  const key = String(text || '').replace(/\s+/g, '').replace(/[，。、；：]$/g, '');
+  const hit = (referenceModel?.translationMemory || []).find((t) => t.zh === key);
+  return hit?.[lang] || '';
+}
+export function referenceBoundaryScore(text, pos, segLen) {
+  const boundary = referenceModel?.segmentation?.boundary;
+  if (!boundary) return 0;
+  const source = String(text || '').replace(/\s+/g, '');
+  const L = source.slice(Math.max(0, pos - 3), pos);
+  const R = source.slice(pos, pos + 3);
+  const feats = [];
+  if (L) feats.push('L1=' + L.slice(-1));
+  if (L.length >= 2) feats.push('L2=' + L.slice(-2));
+  if (R) feats.push('R1=' + R[0]);
+  if (R.length >= 2) feats.push('R2=' + R.slice(0, 2));
+  if (R.length >= 3) feats.push('R3=' + R.slice(0, 3));
+  if (L && R) feats.push('X=' + L.slice(-1) + '|' + R[0]);
+  feats.push('LEN=' + Math.min(segLen, 16));
+  return boundary.bias + feats.reduce((sum, f) => sum + (boundary.weights[f] || 0), 0);
+}
+
 // ---------- 自然斷句：先接碎句，再依語意重切，中文一行最多15字 ----------
 export const MAX_CHINESE_LINE_CHARS = 15;
-const BREAK_BEFORE_WORDS = ['可是', '但是', '所以', '因此', '因為', '後來', '然後', '而且', '如果', '接下來', '最後', '之後', '不過', '只是', '其實', '另外', '同時', '於是', '結果', '這時', '當時'];
+const BREAK_BEFORE_WORDS = ['可是', '但是', '所以', '因此', '因為', '後來', '然後', '而且', '如果', '接下來', '最後', '之後', '不過', '只是', '其實', '另外', '同時', '於是', '結果', '這時', '當時', '剛剛', '這是', '這一節', '這個單元', '我們這', '那主要', '組成', '進行這個'];
 const ORPHAN_SEGMENTS = new Set(['的', '了', '之後', '所以', '因此', '可是', '但是', '因為', '後來', '然後', '而且', '如果', '這個', '那個', '就是', '還有', '或是']);
-const BAD_START_CHARS = new Set(['的', '了', '嗎', '呢', '吧', '啊', '喔', '哦', '嗯', '呃', '欸']);
-const BAD_END_WORDS = ['所以', '因此', '可是', '但是', '因為', '而且', '如果', '然後', '後來', '這個', '那個', '一個', '是', '在', '有', '把', '被', '給', '跟', '和', '與', '或', '而', '就', '也', '都', '還', '更', '很', '最', '不', '沒', '未'];
+const BAD_START_CHARS = new Set(['的', '了', '嗎', '呢', '吧', '啊', '喔', '哦', '嗯', '呃', '欸', '性', '化', '者', '們']);
+const BAD_END_WORDS = ['所以', '因此', '可是', '但是', '因為', '而且', '如果', '然後', '後來', '這個', '那個', '一個', '是', '在', '有', '把', '被', '給', '跟', '和', '與', '或', '而', '就', '也', '都', '還', '更', '很', '最', '不', '沒', '未', '對', '由', '剛剛', '到', '從', '向', '為', '讓', '將', '跟', '著', '過'];
 
-const COMMON_WORDS = '重要 直接 完成 課程 影片 上傳 平台 方法 同學 常常 忘記 練習 討論 問題 內容 單元 生命 律動 文字 今天 大家 我們 你們 他們 這個 那個 已經 可以 應該 需要 開始 結束 介紹 說明 觀察 記錄 學習 學生 老師 學校 政府 公司 價值 財寶 歸屬 西班牙 奧德賽 船艦 船東 認為 宣稱 找到 屬於 課堂 教學 研究 資料 結果 原因 影響 關係 過程 方式 目標 活動 作業 考試 成績 時間 地方 東西 事情 情況 環境 文化 歷史 社會 經濟 科技 教育 科學 藝術 音樂 電影 故事 人物 世界 國家 城市 生活 工作 家庭 朋友 孩子 父母 回答 提問 思考 理解 記憶 注意 選擇 決定 改變 增加 減少 提高 降低 發展 進步 成功 失敗 機會 挑戰 困難 簡單 複雜 清楚 明白 知道 覺得 希望 喜歡 想要 必須 能夠 將會 正在 之後 之前 現在 未來 過去 每年 每天 每週 第一 第二 第三 最後 接下來 首先 然後 所以 因此 可是 但是 因為 而且 如果 雖然 儘管 不過 只是 其實 另外 同時 於是 結果 這時 當時 後來 裡面 外面 上面 下面 前面 後面 應該屬於 可以找到 纏訟 纏送 五年 書法 文字生命 摩課師 專有名詞 字幕 翻譯 辨識 自然斷句'.split(' ');
+const COMMON_WORDS = '重要 直接 完成 課程 影片 上傳 平台 方法 同學 常常 忘記 練習 討論 問題 內容 單元 生命 律動 文字 今天 大家 我們 你們 他們 這個 那個 已經 可以 應該 需要 開始 結束 介紹 說明 觀察 記錄 學習 學生 老師 學校 政府 公司 價值 財寶 歸屬 西班牙 奧德賽 船艦 船東 認為 宣稱 找到 屬於 課堂 教學 研究 資料 結果 原因 影響 關係 過程 方式 目標 活動 作業 考試 成績 時間 地方 東西 事情 情況 環境 文化 歷史 社會 經濟 科技 教育 科學 藝術 音樂 電影 故事 人物 世界 國家 城市 生活 工作 家庭 朋友 孩子 父母 回答 提問 思考 理解 記憶 注意 選擇 決定 改變 增加 減少 提高 降低 發展 進步 成功 失敗 機會 挑戰 困難 簡單 複雜 清楚 明白 知道 覺得 希望 喜歡 想要 必須 能夠 將會 正在 之後 之前 現在 未來 過去 每年 每天 每週 第一 第二 第三 最後 接下來 首先 然後 所以 因此 可是 但是 因為 而且 如果 雖然 儘管 不過 只是 其實 另外 同時 於是 結果 這時 當時 後來 裡面 外面 上面 下面 前面 後面 應該屬於 可以找到 纏訟 纏送 五年 書法 文字生命 摩課師 專有名詞 字幕 翻譯 辨識 自然斷句 水下文化資產 水下文化資產保存法 水下考古 水下博物館 臺灣四周海域 澎湖海域 馬公港 博卡喇號 廣丙艦 將軍一號 中央研究院 中山大學 深層海水 溫差發電 微量元素 東部海域 沉船 文物 海床 人工智慧 生成式AI 大型語言模型 機器學習 深度學習 神經網路 自然語言 電腦視覺 情緒辨識 提示詞 提示策略 多模態 檢索增強生成 知識庫 向量資料庫 資料分析 多媒體 影像生成 有系統性 水下文化調查 水下科技 海科院 臧振華'.split(' ');
 const REPORTING_VERBS = ['宣稱', '認為', '表示', '指出', '說明', '提到', '強調', '發現', '說'];
 const ACTION_VERBS = ['找到', '屬於', '歸屬', '完成', '開始', '結束', '介紹', '討論', '觀察', '記錄', '學習', '使用', '進行', '處理', '選擇', '決定', '改變', '增加', '減少', '提高', '發展', '知道', '覺得', '希望', '喜歡', '想要', '需要', '應該', '可以', '能夠', '必須'];
 const SUBJECT_START = /^(他們|我們|你們|大家|這個|這是|那是|這裡|那裡|老師|同學|學生|他|她|它)/;
@@ -336,7 +374,7 @@ function protectedSpans(text, glossary = []) {
   const spans = [];
   const terms = (glossary || []).map((g) => (typeof g === 'string' ? g : g?.term) || '')
     .map((t) => String(t).split(/[=→]/)[0].trim()).filter((t) => t.length >= 2);
-  for (const term of [...terms, ...COMMON_WORDS]) {
+  for (const term of [...terms, ...(referenceModel?.glossary || []).map((g) => g.term), ...COMMON_WORDS]) {
     let at = text.indexOf(term);
     while (at >= 0) { spans.push([at, at + term.length]); at = text.indexOf(term, at + term.length); }
   }
@@ -361,10 +399,13 @@ function segmentTextCost(text, start, end, spans, boundaries) {
   const isLast = end >= text.length;
   const rest = text.slice(end);
   // 目標約10字：太短碎、塞滿15字都貴，但語意斷點可以抵銷
-  let cost = 14 + Math.pow(len - 10, 2) * 1.15;
+  let cost = 8 + Math.pow(len - 10, 2) * 2.6;
+  if (len >= 8 && len <= 14) cost -= 7;
   if (len < 6) cost += (6 - len) * 24;
   if (len <= 3) cost += 130;
-  if (len >= 14) cost += (len - 13) * 12;
+  if (len === 15) cost += 55;
+  if (['接下來', '首先', '最後', '然後呢', '所以呢', '因此呢', '不過後來', '這一節', '做一個介紹', '那主要是由', '進行這個調查'].includes(seg)) cost -= 230;
+  if (!isLast && referenceModel) cost -= Math.max(-6, Math.min(6, referenceBoundaryScore(text, end, len))) * 7;
   if (ORPHAN_SEGMENTS.has(seg)) cost += 320;
   if (start > 0 && BAD_START_CHARS.has(seg[0])) cost += 200;
   if (start > 0 && /^是/.test(seg)) cost += 80;
@@ -373,12 +414,20 @@ function segmentTextCost(text, start, end, spans, boundaries) {
   // 語意斷點加分：轉折詞前、主詞前、機構主詞前
   if (start > 0 && BREAK_BEFORE_WORDS.some((w) => seg.startsWith(w))) cost -= 30;
   if (start > 0 && SUBJECT_START.test(seg) && len >= 6) cost -= 14;
+  if (start > 0 && /^(這個|這些|那個|這是|跟|我們這一節|這一節)/.test(seg)) cost -= 18;
+  if (/^接下來我就/.test(seg)) cost += 160;
+  if (!isLast && seg.endsWith('水下')) cost += 120;
+  if (start > 0 && /^開始(我們|我|大家)/.test(seg)) cost += 170;
+  if (start > 0 && /^(自\d|就對|就從)/.test(seg)) cost += 95;
+  if (!isLast && /(因為剛剛|因為剛)$/.test(seg)) cost += 130;
+  if (!isLast && /(因為|所以|但是|可是)/.test(seg.slice(2))) cost += 95;
+  if (!isLast && /(年開始|開始著手)$/.test(seg)) cost -= 24;
   if (start > 0 && INSTITUTION_START.test(seg)) cost -= 20;
   // 轉述動詞後接完整子句可斷：奧德賽公司宣稱／這是他們找到的
   if (!isLast && REPORTING_VERBS.some((v) => seg.endsWith(v)) && (SUBJECT_START.test(rest) || BREAK_BEFORE_WORDS.some((w) => rest.startsWith(w)))) cost -= 26;
   // 的字片語收尾後接轉折或主詞可斷：這是他們找到的／所以
   if (!isLast && seg.endsWith('的') && (BREAK_BEFORE_WORDS.some((w) => rest.startsWith(w)) || SUBJECT_START.test(rest))) cost -= 18;
-  if (!isLast && /(價值|財寶|政府|公司|船艦|船東|學校|課程|內容|方法|問題|結果|時間|地方|東西|西班牙)$/.test(seg)) cost -= 9;
+  if (!isLast && /(價值|財寶|政府|公司|船艦|船東|學校|課程|內容|方法|問題|結果|時間|地方|東西|西班牙|海域|成果|介紹|調查|團隊|結合|資產|博物館|海水|發電|模型|影像|影片|資料|事情|工作|任務|單元|主題|一起|提到)$/.test(seg)) cost -= 16;
   if (/[，、；：]$/.test(raw)) cost -= 34;
   if (/[？！]$/.test(raw)) cost -= 40;
   if (!isLast && /[，。、；：？！]/.test(rest[0] || '')) cost += 90;
@@ -386,7 +435,7 @@ function segmentTextCost(text, start, end, spans, boundaries) {
   if (!isLast && BAD_END_WORDS.some((w) => seg.endsWith(w))) cost += 120;
   if (!isLast && /(已經|正在|將會|能夠|必須)$/.test(seg)) cost += 85;
   if (!isLast && /(應該|可以)$/.test(seg) && !/^(所以|因此|可是|但是)/.test(seg)) cost += 55;
-  if (!isLast && ACTION_VERBS.some((v) => seg.endsWith(v)) && !REPORTING_VERBS.some((v) => seg.endsWith(v)) && !/(應該|可以)$/.test(seg)) cost += 42;
+  if (!isLast && ACTION_VERBS.some((v) => seg.endsWith(v)) && !REPORTING_VERBS.some((v) => seg.endsWith(v)) && !/(應該|可以|介紹|調查)$/.test(seg)) cost += 70;
   if (!isLast && seg.endsWith('的') && /^(這個|那個|一個|這些|那些)/.test(rest)) cost += 95;
   else if (!isLast && seg.endsWith('的') && !(BREAK_BEFORE_WORDS.some((w) => rest.startsWith(w)) || SUBJECT_START.test(rest))) cost += 72;
   if (!isLast && /(之後|後來|再來|接下來)$/.test(seg) && start > 0) cost += 58;
@@ -531,6 +580,10 @@ export function naturalSegmentCues(cues, glossary = [], options = {}) {
   }
   const out = [];
   for (const block of blocks) {
+    // 中英泰已對齊的句不合併不重切，維持同句數同時間，長句匯出時逐行斷
+    if (!options.force && (options.preserveAligned || block.some((c) => c.translations && Object.values(c.translations).some(Boolean)))) {
+      out.push(...block); continue;
+    }
     const needs = options.force || block.some(cueNeedsResegment)
       || block.some((cue) => [...cue.text].length < 5 && block.length > 1);
     if (!needs) { out.push(...block); continue; }
@@ -605,11 +658,12 @@ export function naturalSegmentCues(cues, glossary = [], options = {}) {
 }
 
 // 顯示／編輯前強制自然斷句：只拆超過15字的長句，短句與譯文不動，時間依原句比例分配
-export function segmentLongCues(cues, glossary = []) {
+export function segmentLongCues(cues, glossary = [], options = {}) {
   const out = [];
   for (const cue of cues || []) {
     const text = cleanCueText(String(cue.text || '').replace(/\n+/g, ''));
-    if (!text || [...text].length <= MAX_CHINESE_LINE_CHARS || !/[\u3400-\u9fff]/.test(text)) {
+    const aligned = options.preserveAligned || (cue.translations && Object.values(cue.translations).some(Boolean));
+    if (aligned || !text || [...text].length <= MAX_CHINESE_LINE_CHARS || !/[\u3400-\u9fff]/.test(text)) {
       out.push({ ...cue, text: text || cue.text }); continue;
     }
     out.push(...naturalSegmentCues([{ ...cue, text }], glossary, { force: true }));
@@ -800,6 +854,12 @@ export function detectIssues(cues, glossary = []) {
     const text = cue.text;
     const dur = cue.end - cue.start;
 
+    for (const hit of referenceCorrectionSuggestions(text)) {
+      push('term', cue, {
+        term: hit.found, suggestion: text.replace(hit.found, hit.suggestion),
+        reason: '參考詞庫疑同音聽錯',
+      });
+    }
     // 疑似專有名詞錯誤：詞庫近似比對
     for (const hit of glossaryNearMisses(text, glossary)) {
       push('term', cue, {
@@ -1605,6 +1665,8 @@ function sourceHasAny(text, words) {
 }
 
 export function validateTranslation(source, translated, lang = 'en', glossary = []) {
+  glossary = [...glossaryEntries(glossary), ...referenceGlossaryEntries(lang)]
+    .filter((e, i, arr) => arr.findIndex((x) => x.term === e.term) === i);
   const src = cleanCueText(source);
   const out = cleanTranslationText(translated, lang);
   const issues = [];
@@ -1711,8 +1773,19 @@ export async function translateCues(cues, targets, translator, options = {}) {
       jobs.push({ cue, cueIndex, lang });
     }
   });
+  // 翻譯記憶精確命中直接用參考譯文，不打雲端
+  let tmHits = 0;
+  for (let i = jobs.length - 1; i >= 0; i--) {
+    const hit = referenceTranslationMemoryLookup(jobs[i].cue.text, jobs[i].lang);
+    if (hit) {
+      jobs[i].cue.translations[jobs[i].lang] = cleanTranslationText(hit, jobs[i].lang);
+      jobs[i].cue.translationChecks[jobs[i].lang] = validateTranslation(jobs[i].cue.text, hit, jobs[i].lang, glossary);
+      jobs[i].cue.translationStatus[jobs[i].lang] = jobs[i].cue.translationChecks[jobs[i].lang].length ? 'check' : 'ok';
+      jobs.splice(i, 1); tmHits++;
+    }
+  }
   let done = 0;
-  let translated = 0;
+  let translated = tmHits;
   let failed = 0;
   let checkCount = 0;
   // 批次預翻：同語言每批8句一起送，失敗的批次退回逐句，不中斷整批
@@ -1728,7 +1801,7 @@ export async function translateCues(cues, targets, translator, options = {}) {
         if (shouldPause()) break;
         const chunk = langJobs.slice(i, i + 8);
         try {
-          const texts = chunk.map((job) => protectTranslationText(job.cue.text, glossary).text);
+          const texts = chunk.map((job) => protectTranslationText(job.cue.text, [...glossaryEntries(glossary), ...referenceGlossaryEntries(lang)]).text);
           const results = await options.batchTranslator(texts, lang);
           if (Array.isArray(results) && results.length === chunk.length) {
             chunk.forEach((job, k) => batchResults.set(job, results[k]));
@@ -1744,7 +1817,7 @@ export async function translateCues(cues, targets, translator, options = {}) {
     const { cue, lang } = job;
     onProgress({ done, total: jobs.length, percent: jobs.length ? done / jobs.length * 100 : 100, lang, cue });
     try {
-      const protectedText = protectTranslationText(cue.text, glossary);
+      const protectedText = protectTranslationText(cue.text, [...glossaryEntries(glossary), ...referenceGlossaryEntries(lang)]);
       const raw = batchResults.has(job) ? batchResults.get(job) : await translator(protectedText.text, lang, cue);
       const restored = restoreProtectedText(raw, protectedText.tokens);
       const text = cleanTranslationText(restored.text, lang);

@@ -16,10 +16,13 @@ import {
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
-  recommendCut, scanPageState, assistantReply, powerDirectorMcpGuide, powerDirectorMcpInstructionFile,
-} from './lib.js?v=20261231-1610';
+  recommendCut, scanPageState, assistantReply, setReferenceModel, powerDirectorMcpGuide, powerDirectorMcpInstructionFile,
+} from './lib.js?v=20261231-1620';
 
 const $ = (id) => document.getElementById(id);
+// 輕量參考模型：邊界機率、詞庫、修正、翻譯記憶，載不到就用內建規則
+fetch('reference-model.json?v=20261231-1620').then((r) => r.ok ? r.json() : null)
+  .then((model) => { if (model) setReferenceModel(model); }).catch(() => {});
 const els = {
   fileInput: $('file-input'), fileQueue: $('file-queue'), fileInfo: $('file-info'),
   model: $('model-select'), glossary: $('glossary-input'), importInput: $('import-input'),
@@ -2059,7 +2062,7 @@ els.btnTranscriptView?.addEventListener('click', () => {
 function renderCues() {
   convertAllTraditional();
   if (state.cues.some((cue) => [...String(cue.text || '')].length > 15)) {
-    state.cues = segmentLongCues(state.cues, glossary());
+    state.cues = segmentLongCues(state.cues, glossary(), { preserveAligned: ['en', 'th'].some((l) => state.alignedTracks[l]?.cues?.length) });
     autosave();
   }
   const has = state.cues.length > 0;

@@ -19,7 +19,7 @@ import {
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, powerDirectorMcpGuide, powerDirectorMcpInstructionFile, ASSISTANT_TOPICS, normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
-  shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
+  setReferenceModel, referenceTranslationMemoryLookup, referenceCorrectionSuggestions, shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
 } from './lib.js';
 
 let passed = 0;
@@ -1013,8 +1013,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1610'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1610"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1620'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1620"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1399,9 +1399,57 @@ check('逐字稿長句自然斷句與配色緊湊列',()=>{
   assert.ok(paras[0].lines.length>1 && paras[0].lines.every(l=>[...l].length<=15),'逐字稿視圖逐行15字');
   const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
   const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');
-  assert.ok(app.includes('segmentLongCues(state.cues, glossary())'),'顯示編輯前強制斷句');
+  assert.ok(app.includes('segmentLongCues(state.cues, glossary(), { preserveAligned:'),'顯示編輯前強制斷句');
   assert.ok(app.includes('rows="1" data-lang="zh"'),'中文列不再預留兩行空白');
   assert.ok(app.includes("rgba(255,210,31,.18)"),'時間軸字幕塊半透明不整片黃牆');
   assert.ok(css.includes('.cue-highlight{display:none}'),'重複標示行預設收起');
   assert.ok(css.includes('field-sizing:content'),'輸入框依內容高度');
+});
+
+check('參考模型斷句詞庫修正翻譯記憶與三語對齊', () => {
+  const model = JSON.parse(readFileSync(new URL('./reference-model.json', import.meta.url), 'utf8'));
+  assert.ok(model.meta.zhCues > 10000, '訓練中文句數');
+  assert.ok(model.meta.avgCueChars > 9 && model.meta.avgCueChars < 10.5, '平均約10字');
+  assert.ok(model.segmentation.holdout.f1 > 0.3, '邊界模型留出評估');
+  assert.ok(model.glossary.some((g) => g.term === '水下文化資產' && g.en && g.th), '詞庫中英泰');
+  assert.ok(model.glossary.some((g) => g.term === 'RAG'), 'RAG詞庫');
+  assert.ok(model.translationMemory.length >= 100 && model.translationMemory.length <= 500, '翻譯記憶有上限不整包原始字幕');
+  assert.equal(setReferenceModel(model), true);
+  const parts = naturalSplitText('接下來我就對我們臺灣四周海域這個水下文化調查的成果做一個介紹剛上面有提到我們自2007年開始我們就對臺灣四周海域');
+  assert.equal(parts[0], '接下來', parts.join('／'));
+  assert.equal(parts[1], '我就對我們臺灣四周海域', parts.join('／'));
+  assert.ok(parts.every((x) => [...x].length <= 15), parts.join('／'));
+  const avg = parts.join('').length / parts.length;
+  assert.ok(avg >= 7 && avg <= 11, `平均${avg}`);
+  assert.equal(referenceTranslationMemoryLookup('接下來', 'en'), 'Next,');
+  assert.equal(referenceTranslationMemoryLookup('接下來', 'th'), 'ต่อไป');
+  assert.ok(referenceCorrectionSuggestions('水下考骨').some((x) => x.suggestion === '水下考古'));
+  assert.ok(detectIssues([{ id: 'x', start: 0, end: 2, text: '水下考骨很重要' }], [])
+    .some((i) => i.reason.includes('參考詞庫')));
+  // 已對齊中英泰不重切，維持同句數同時間
+  const aligned = [
+    { id: 'a', start: 0, end: 4, text: '這些活動包括運輸貿易戰爭等等這些活動呢', translations: { en: 'These activities include transport, trade, war and so on.', th: 'กิจกรรมเหล่านี้' } },
+    { id: 'b', start: 4, end: 6, text: '接下來', translations: { en: 'Next,', th: 'ต่อไป' } },
+  ];
+  const kept = segmentLongCues(aligned, []);
+  assert.equal(kept.length, 2, '對齊句不拆');
+  assert.equal(kept[0].translations.en, aligned[0].translations.en);
+  assert.equal(naturalSegmentCues(aligned, []).length, 2, '對齊句不合併重切');
+  assert.ok(wrapChineseText(aligned[0].text).split('\n').every((l) => [...l].length <= 15), '長句匯出逐行15字');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(app.includes("fetch('reference-model.json?v=20261231-1620')"), '網站載入模型');
+  assert.ok(app.includes('preserveAligned'), '對照軌存在時保留對齊');
+});
+
+checkAsync('翻譯記憶命中不打翻譯器，詞庫譯法受保護', async () => {
+  let calls = 0;
+  const result = await translateCues(
+    [{ id: 'a', start: 0, end: 1, text: '接下來' }, { id: 'b', start: 1, end: 3, text: '水下文化資產很重要' }],
+    ['en', 'th'],
+    async (text, lang) => { calls++; return lang === 'en' ? 'Underwater cultural heritage is important' : 'มรดกวัฒนธรรมใต้น้ำสำคัญ'; },
+    { glossary: [] },
+  );
+  assert.equal(result.cues[0].translations.en, 'Next,');
+  assert.equal(result.cues[0].translations.th, 'ต่อไป');
+  assert.equal(calls, 2, '只有非記憶句打翻譯器');
 });

@@ -1013,8 +1013,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1525'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1525"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1540'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1540"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1256,4 +1256,16 @@ check('OvO全屏片頭暗剪輯室左下標題播放頭跳過不擋按鈕',()=>{
   assert.ok(css.includes('.intro-content{position:absolute;left:7vw;bottom:15vh'),'桌機標題左下');
   assert.ok(css.includes('@media(max-width:700px)')&&css.includes('align-items:center;text-align:center'),'手機標題置中');
   assert.ok(css.includes('animation:intro-playhead 2.5s linear both'),'播放頭2.5秒');
+});
+
+check('酷炫電影Hero捲動敘事時間軸動畫',()=>{
+  const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  assert.ok(css.includes('body.wizard-mode{background:#08080a'),'電影暗Hero');
+  assert.ok(css.includes('@keyframes cut-pulse')&&css.includes('.demo-playhead{box-shadow'),'時間軸發光動畫');
+  assert.ok(css.includes('.reveal{opacity:0')&&css.includes('.reveal.is-inview'),'捲動逐段浮現');
+  assert.ok(css.includes('.entry-btn:hover')&&css.includes('.wizard-card:hover'),'hover微互動');
+  assert.ok(css.includes('prefers-reduced-motion'),'減少動態不亂動');
+  assert.ok(app.includes('demoSweep')&&app.includes('stopDemoAuto'),'播放頭自動掃一拖就停');
+  assert.ok(app.includes('IntersectionObserver')&&app.includes("classList.add('reveal')"),'捲動敘事JS');
 });

@@ -17,7 +17,7 @@ import {
   normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply,
-} from './lib.js?v=20261231-1525';
+} from './lib.js?v=20261231-1540';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -3090,6 +3090,31 @@ demoTrack?.addEventListener('pointerdown', (e) => {
 });
 demoTrack?.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setDemoPlayhead(Number(demoRange?.value || 52) + (e.key === 'ArrowRight' ? 2 : -2)); } });
 setDemoPlayhead(52);
+// 電影感示範：播放頭自動來回掃，使用者一拖就停，減少動態不自動播
+let demoAuto = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+const stopDemoAuto = () => { demoAuto = false; };
+demoRange?.addEventListener('pointerdown', stopDemoAuto);
+demoTrack?.addEventListener('pointerdown', stopDemoAuto);
+demoTrack?.addEventListener('keydown', stopDemoAuto);
+if (demoAuto) {
+  let demoT0 = performance.now();
+  const demoSweep = (now) => {
+    if (!demoAuto) return;
+    const t = ((now - demoT0) / 9000) % 2;
+    const k = t < 1 ? t : 2 - t;
+    setDemoPlayhead(6 + k * 88);
+    requestAnimationFrame(demoSweep);
+  };
+  requestAnimationFrame(demoSweep);
+}
+// HyperFrames式捲動敘事：區塊進畫面才浮現，Hero輕微視差
+const revealEls = document.querySelectorAll('.wizard-head,.entry-nav,.wizard-card,.wizard-foot');
+revealEls.forEach((el) => el.classList.add('reveal'));
+if ('IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('is-inview'); io.unobserve(e.target); } }), { threshold: 0.12 });
+  revealEls.forEach((el) => io.observe(el));
+} else revealEls.forEach((el) => el.classList.add('is-inview'));
+addEventListener('scroll', () => document.documentElement.style.setProperty('--scroll', String(Math.min(scrollY, 600))), { passive: true });
 const uiText = {
   zh: { heroSub: '中英泰自動對照，切點先推薦給你看', demoHint: '拖曳時間軸試試', entryCaption: '上字幕', entryCaptionDesc: '放影片，AI產生或套用現有字幕', entrySlice: '切片', entrySliceDesc: '中英泰對照，自然切上下集', assistant: 'AI助手', assistantNote: '問切點、狀態或怎麼改' },
   en: { heroSub: 'Chinese, English and Thai stay aligned, with a recommended cut first', demoHint: 'Drag the timeline', entryCaption: 'Caption', entryCaptionDesc: 'Add video, generate or apply subtitles', entrySlice: 'Slice', entrySliceDesc: 'Align zh/en/th and split naturally', assistant: 'AI assistant', assistantNote: 'Ask about cuts, status or fixes' },

@@ -11,7 +11,7 @@ import {
   parseGlossaryEntries, protectTranslationText, restoreProtectedText,
   validateTranslation, validateBackTranslation, translateCues,
   translationCheckIssues, cuesToBilingualSrt, bilingualSrtDownload,
-  normalizeTranslationTargets, naturalSegmentCues, naturalSplitText, wrapChineseText,
+  normalizeTranslationTargets, naturalSegmentCues, segmentLongCues, naturalSplitText, wrapChineseText,
   MAX_CHINESE_LINE_CHARS, detectCueGaps, estimateEtaSeconds, formatEta, cuesToTxt, issuesToTxt, chaptersToTxt,
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, EXPORT_VIDEO_SPEC,
@@ -1013,8 +1013,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1600'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1600"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1610'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1610"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1382,4 +1382,26 @@ check('威力導演匯入規格與MCP誠實邊界',()=>{
   assert.ok(worker.includes("url.pathname === '/generate'"),'Worker要有/generate');
   assert.ok(worker.includes('llama-3.1-8b-instruct-fast'),'雲端聊天模型');
   assert.ok(worker.includes('不能直接控制威力導演'),'雲端回答也要守邊界');
+});
+
+check('逐字稿長句自然斷句與配色緊湊列',()=>{
+  const long='今天我們要講的是臺灣四周海域的水下文化資產價值所以大家要先看調查結果';
+  const cues=segmentLongCues([
+    {id:'a',start:0,end:3,text:'接下來我就對',translations:{en:'Next'}},
+    {id:'b',start:3,end:12,text:long},
+  ]);
+  assert.ok(cues.length>2,'長句要拆成多句');
+  assert.ok(cues.every(c=>[...c.text].length<=15),cues.map(c=>c.text).join('/'));
+  assert.equal(cues[0].translations.en,'Next','短句譯文不動');
+  assert.equal(cues[1].start,3); assert.equal(cues[cues.length-1].end,12);
+  for(let i=1;i<cues.length;i++) assert.ok(cues[i].start>=cues[i-1].end-0.001,'不重疊');
+  const paras=transcriptParagraphs([{start:0,end:12,text:long},{start:13,end:16,text:'我們臺灣四周海域'}]);
+  assert.ok(paras[0].lines.length>1 && paras[0].lines.every(l=>[...l].length<=15),'逐字稿視圖逐行15字');
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');
+  assert.ok(app.includes('segmentLongCues(state.cues, glossary())'),'顯示編輯前強制斷句');
+  assert.ok(app.includes('rows="1" data-lang="zh"'),'中文列不再預留兩行空白');
+  assert.ok(app.includes("rgba(255,210,31,.18)"),'時間軸字幕塊半透明不整片黃牆');
+  assert.ok(css.includes('.cue-highlight{display:none}'),'重複標示行預設收起');
+  assert.ok(css.includes('field-sizing:content'),'輸入框依內容高度');
 });

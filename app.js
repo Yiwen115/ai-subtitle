@@ -9,7 +9,7 @@ import {
   autoProcessCues, srtDownload, formatAutoProgress, runAutoQueue,
   parseGlossaryEntries, normalizeTranslationTargets, TRANSLATION_LANGUAGES,
   translateCues, translationCheckIssues, bilingualSrtDownload,
-  validateTranslation, cleanTranslationText, naturalSegmentCues, detectCueGaps, estimateEtaSeconds,
+  validateTranslation, cleanTranslationText, naturalSegmentCues, segmentLongCues, detectCueGaps, estimateEtaSeconds,
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, EXPORT_VIDEO_SPEC, formatEta, wrapChineseText,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
@@ -17,7 +17,7 @@ import {
   normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, powerDirectorMcpGuide, powerDirectorMcpInstructionFile,
-} from './lib.js?v=20261231-1600';
+} from './lib.js?v=20261231-1610';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -1122,7 +1122,7 @@ function drawWaveform() {
   const emptyTimeline = !duration && !state.cues.length;
   ctx.fillStyle = '#15151a'; ctx.fillRect(0, 0, width, 18);
   ctx.fillStyle = '#1d1d24'; ctx.fillRect(0, videoY, width, videoH);
-  ctx.fillStyle = '#24221a'; ctx.fillRect(0, subY, width, subH);
+  ctx.fillStyle = '#1e1e26'; ctx.fillRect(0, subY, width, subH);
   ctx.fillStyle = '#191d24'; ctx.fillRect(0, audioY, width, audioH);
   ctx.strokeStyle = '#34343e';
   [videoY, subY, audioY].forEach((y) => { ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(width, y + 0.5); ctx.stroke(); });
@@ -1142,7 +1142,7 @@ function drawWaveform() {
       const videoGrad = ctx.createLinearGradient(vx, videoY, vx + vw, videoY);
       videoGrad.addColorStop(0, '#34343e'); videoGrad.addColorStop(1, '#17171d');
       ctx.fillStyle = videoGrad; ctx.fillRect(vx, videoY + 4, vw, Math.max(16, videoH - 8));
-      ctx.strokeStyle = '#ffd21f'; ctx.strokeRect(vx + 0.5, videoY + 4.5, Math.max(2, vw - 1), Math.max(15, videoH - 9));
+      ctx.strokeStyle = '#5a5a68'; ctx.strokeRect(vx + 0.5, videoY + 4.5, Math.max(2, vw - 1), Math.max(15, videoH - 9));
       ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif';
       const name = state.currentFile ? state.currentFile.name : '影片';
       if (vw > 60) ctx.fillText(name.slice(0, Math.floor(vw / 8)), vx + 6, videoY + videoH / 2 + 4);
@@ -1155,13 +1155,14 @@ function drawWaveform() {
     const x = Math.max(0, xOf(cue.start));
     const w = Math.max(3, Math.min(width, xOf(cue.end)) - x);
     const isActive = active && cue.id === active.id;
-    ctx.fillStyle = isActive ? '#191919' : '#ffd21f';
-    ctx.strokeStyle = '#191919';
-    ctx.fillRect(x, subY + 5, w, Math.max(18, subH - 10)); ctx.strokeRect(x + 0.5, subY + 5.5, Math.max(2, w - 1), Math.max(17, subH - 11));
+    const bx = x + 1, bw = Math.max(2, w - 2);
+    ctx.fillStyle = isActive ? '#ffd21f' : (i % 2 ? 'rgba(255,210,31,.30)' : 'rgba(255,210,31,.18)');
+    ctx.strokeStyle = isActive ? '#fff3b0' : 'rgba(255,210,31,.75)';
+    ctx.fillRect(bx, subY + 5, bw, Math.max(18, subH - 10)); ctx.strokeRect(bx + 0.5, subY + 5.5, Math.max(2, bw - 1), Math.max(17, subH - 11));
     if (w > 26) {
-      ctx.fillStyle = isActive ? '#ffd21f' : '#191919'; ctx.font = '11px sans-serif';
+      ctx.fillStyle = isActive ? '#191919' : '#fff3b0'; ctx.font = '11px sans-serif';
       const label = `${i + 1} ${cue.text || ''}`;
-      ctx.fillText(label.slice(0, Math.max(2, Math.floor((w - 8) / 11))), x + 5, subY + subH / 2 + 4);
+      ctx.fillText(label.slice(0, Math.max(2, Math.floor((w - 8) / 11))), bx + 4, subY + subH / 2 + 4);
     }
   });
   // 聲音軌波形，無音訊時只剩中線
@@ -2057,6 +2058,10 @@ els.btnTranscriptView?.addEventListener('click', () => {
 });
 function renderCues() {
   convertAllTraditional();
+  if (state.cues.some((cue) => [...String(cue.text || '')].length > 15)) {
+    state.cues = segmentLongCues(state.cues, glossary());
+    autosave();
+  }
   const has = state.cues.length > 0;
   $('btn-export-srt').disabled = !has;
   for (const lang of ['en', 'th']) {
@@ -2082,7 +2087,10 @@ function renderCues() {
       const row = document.createElement('div'); row.className = 'transcript-para';
       const btn = document.createElement('button'); btn.className = 'small'; btn.textContent = formatClock(para.start);
       btn.addEventListener('click', () => { els.video.currentTime = para.start; els.video.play(); });
-      const span = document.createElement('span'); span.textContent = para.text;
+      const span = document.createElement('span'); span.className = 'transcript-lines';
+      for (const line of para.lines || [para.text]) {
+        const lineEl = document.createElement('span'); lineEl.textContent = line; span.appendChild(lineEl);
+      }
       row.append(btn, span); els.cueList.appendChild(row);
     }
     updateBusyButtons(); drawWaveform(); return;
@@ -2104,7 +2112,7 @@ function renderCues() {
       const value = escapeHtml(raw);
       return `<div class="translation-field">
         <label>${TRANSLATION_LANGUAGES[lang].label}<span class="translation-status">${statusLabels[status] || ''}</span></label>
-        <textarea rows="2" data-lang="${lang}" data-aligned-index="${aligned ? aligned.index : ''}" placeholder="${TRANSLATION_LANGUAGES[lang].label}">${value}</textarea>
+        <textarea rows="1" data-lang="${lang}" data-aligned-index="${aligned ? aligned.index : ''}" placeholder="${TRANSLATION_LANGUAGES[lang].label}">${value}</textarea>
       </div>`;
     }).join('');
     const cps = (cue.text || '').replace(/\s/g, '').length / Math.max(0.1, cue.end - cue.start);
@@ -2116,7 +2124,7 @@ function renderCues() {
       </div>
       <div class="cue-main">
         <label class="cue-lang">中文</label>
-        <textarea rows="2" data-lang="zh">${escapeHtml(cue.text)}</textarea>
+        <textarea rows="1" data-lang="zh">${escapeHtml(cue.text)}</textarea>
         <div class="cue-highlight">${highlightHtml(cue.text)}</div>
         ${translationHtml}
         ${state.pendingCorrection && state.pendingCorrection.cueId === cue.id

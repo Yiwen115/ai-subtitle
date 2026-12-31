@@ -604,6 +604,19 @@ export function naturalSegmentCues(cues, glossary = [], options = {}) {
   return out.sort((a, b) => a.start - b.start);
 }
 
+// 顯示／編輯前強制自然斷句：只拆超過15字的長句，短句與譯文不動，時間依原句比例分配
+export function segmentLongCues(cues, glossary = []) {
+  const out = [];
+  for (const cue of cues || []) {
+    const text = cleanCueText(String(cue.text || '').replace(/\n+/g, ''));
+    if (!text || [...text].length <= MAX_CHINESE_LINE_CHARS || !/[\u3400-\u9fff]/.test(text)) {
+      out.push({ ...cue, text: text || cue.text }); continue;
+    }
+    out.push(...naturalSegmentCues([{ ...cue, text }], glossary, { force: true }));
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
 export function normalizeCues(rawChunks) {
   let cues = rawChunks
     .map((c) => ({
@@ -2481,8 +2494,10 @@ export function transcriptParagraphs(cues) {
     }
     cur.cues.push(cue); cur.end = cue.end;
   }
-  return paras.map((p) => ({ start: p.start, end: p.end,
-    text: p.cues.map((c) => cleanCueText(c.text)).join('，') }));
+  return paras.map((p) => {
+    const lines = p.cues.flatMap((c) => naturalSplitText(cleanCueText(c.text)));
+    return { start: p.start, end: p.end, lines, text: lines.join('\n') };
+  });
 }
 
 // ---------- 匯出模式：一起燒字幕／分開乾淨影片+SRT ----------

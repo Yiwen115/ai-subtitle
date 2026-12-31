@@ -19,11 +19,14 @@ import {
   recommendCut, scanPageState, assistantReply, setReferenceModel, powerDirectorMcpGuide, powerDirectorMcpInstructionFile,
   editingStyleProfile, editingStyleSummary, applyEditingStyle, editingStyleSkillMarkdown,
   searchCommandPalette, normalizeTacks, addTack, removeTack, batchChangeSummary, projectFileDownload, parseProjectFile,
-} from './lib.js?v=20261231-2000';
+  TEMPLATE_CATEGORIES, filterTemplates, normalizeTemplateSettings, templateSettingsText,
+  normalizeIntroLayers, parseIntroLayers, serializeIntroLayers, normalizeEffectLevel, effectMotion, introFadeAlpha,
+  cutCandidates, snapToCut, creditsDownload,
+} from './lib.js?v=20261231-2030';
 
 const $ = (id) => document.getElementById(id);
 // 輕量參考模型：邊界機率、詞庫、修正、翻譯記憶，載不到就用內建規則
-fetch('reference-model.json?v=20261231-2000').then((r) => r.ok ? r.json() : null)
+fetch('reference-model.json?v=20261231-2030').then((r) => r.ok ? r.json() : null)
   .then((model) => { if (model) { setReferenceModel(model); renderStyleCard(); } }).catch(() => {});
 const els = {
   fileInput: $('file-input'), fileQueue: $('file-queue'), fileInfo: $('file-info'),
@@ -65,6 +68,9 @@ const els = {
   commandPaletteInput: $('command-palette-input'), commandPaletteList: $('command-palette-list'),
   tackText: $('tack-text'), btnAddTack: $('btn-add-tack'), tackList: $('tack-list'), tackStatus: $('tack-status'),
   btnExportProject: $('btn-export-project'), projectInput: $('project-input'), projectStatus: $('project-status'),
+  templateChips: $('template-chips'), templateGrid: $('template-grid'), templateStatus: $('template-status'),
+  introLayerPreview: $('intro-layer-preview'), btnDownloadCredits: $('btn-download-credits'), creditsStatus: $('credits-status'),
+  microToast: $('micro-toast'), stepsIndicator: $('steps-indicator'),
 };
 
 const state = {
@@ -86,14 +92,61 @@ const state = {
   introImage: null, introImageSource: '', transcriptView: false,
   exportMode: (() => { try { return normalizeExportMode(localStorage.getItem('ai-subtitle:export-mode')); } catch { return 'together'; } })(),
   tacks: (() => { try { return normalizeTacks(JSON.parse(localStorage.getItem('ai-subtitle:tacks') || '[]')); } catch { return []; } })(),
+  introLayers: (() => { try { return parseIntroLayers(localStorage.getItem('ai-subtitle:intro-layers') || '{}'); } catch { return normalizeIntroLayers(); } })(),
+  effectLevel: (() => { try { return normalizeEffectLevel(localStorage.getItem('ai-subtitle:effect-level')); } catch { return 'standard'; } })(),
+  templateId: (() => { try { return localStorage.getItem('ai-subtitle:template-id') || ''; } catch { return ''; } })(),
 };
+
+// 微互動回饋，輕量提示不擋操作，減少動態時只淡入淡出
+let microToastTimer = 0;
+function showMicroToast(text) {
+  if (!els.microToast) return;
+  els.microToast.textContent = text;
+  els.microToast.hidden = false;
+  els.microToast.classList.remove('show');
+  void els.microToast.offsetWidth;
+  els.microToast.classList.add('show');
+  clearTimeout(microToastTimer);
+  microToastTimer = setTimeout(() => { els.microToast.classList.remove('show'); els.microToast.hidden = true; }, 2600);
+}
+async function copyTextWithFeedback(text, okText) {
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else {
+      const area = document.createElement('textarea');
+      area.value = text; area.style.position = 'fixed'; area.style.opacity = '0';
+      document.body.appendChild(area); area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      if (!ok) throw new Error('copy failed');
+    }
+    showMicroToast(okText);
+    return true;
+  } catch {
+    showMicroToast('複製失敗，瀏覽器擋住剪貼簿，請手動選取文字複製');
+    return false;
+  }
+}
 
 // ---------- 步驟導覽與區塊展開 ----------
 function setCurrentStep(n) {
+  let current = null;
   document.querySelectorAll('[data-step-link]').forEach((a) => {
-    if (Number(a.dataset.stepLink) === n) a.setAttribute('aria-current', 'step');
+    if (Number(a.dataset.stepLink) === n) { a.setAttribute('aria-current', 'step'); current = a; }
     else a.removeAttribute('aria-current');
   });
+  // 分頁滑動指示，底線滑到目前步驟，減少動態時直接定位
+  const indicator = els.stepsIndicator;
+  if (indicator && current) {
+    const nav = current.closest('.steps');
+    if (nav) {
+      const navRect = nav.getBoundingClientRect();
+      const rect = current.getBoundingClientRect();
+      indicator.style.width = `${rect.width}px`;
+      indicator.style.transform = `translateX(${rect.left - navRect.left}px)`;
+      indicator.classList.add('ready');
+    }
+  }
 }
 function openStep(id) {
   const el = $(id);
@@ -851,6 +904,7 @@ els.btnAlignedSplit?.addEventListener('click', async () => {
       }
     }
     els.alignedReport.textContent = `${srtReport}。${modeLabel}上集影片與下集影片已匯出`;
+    showMicroToast('上下集影片與字幕都匯出好了');
   } finally {
     renderAligned();
   }
@@ -860,13 +914,16 @@ els.btnAlignedSplit?.addEventListener('click', async () => {
 function brandKit() { return normalizeBrandKit({ name: els.brandName?.value }); }
 function introOutroFor(partIndex = 1, partCount = 1) {
   const fallback = ruleBasedIntroOutro(state.cues, state.currentFile?.name || state.importedName, partIndex, partCount);
-  return normalizeIntroOutro({
+  const io = normalizeIntroOutro({
     enabled: els.introEnabled?.checked !== false,
     title: els.introTitle?.value.trim() || fallback.title,
     subtitle: els.introSubtitle?.value.trim() || fallback.subtitle,
     outro: els.outroText?.value.trim() || fallback.outro,
     introSeconds: 2.5, outroSeconds: 2.5,
   });
+  io.layers = normalizeIntroLayers(state.introLayers);
+  io.effectLevel = normalizeEffectLevel(state.effectLevel);
+  return io;
 }
 function currentAiPlan() {
   convertAllTraditional();
@@ -948,7 +1005,8 @@ els.btnThumbnail?.addEventListener('click', () => {
   const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
   drawTitleCard(canvas.getContext('2d'), canvas, thumbnailTitle(state.cues, state.currentFile?.name || state.importedName), io.subtitle, 1);
   canvas.toBlob((blob) => { if (blob) download(blob, `${baseName()}-封面.png`); }, 'image/png');
-  els.introStatus.textContent = state.introImage ? '封面好了，用AI生圖背景' : '封面好了，用暗色剪輯室背景';
+  els.introStatus.textContent = !state.introLayers.background ? '封面好了，背景圖層已關閉，用純色底' : state.introImage ? '封面好了，用AI生圖背景' : '封面好了，用暗色剪輯室背景';
+  showMicroToast('封面下載好了');
 });
 let introPreviewTimers = [];
 els.btnPreviewIntro?.addEventListener('click', () => {
@@ -970,8 +1028,20 @@ els.btnPreviewIntro?.addEventListener('click', () => {
       + `<button type="button" class="intro-skip">跳過</button>`
       + `<div class="intro-content"><div class="intro-logo"></div><div class="intro-brand"></div><div class="intro-rule"></div><div class="intro-title"></div><div class="intro-sub"></div></div>`
       + `<div class="intro-timeline" aria-hidden="true"><span class="intro-track intro-track-video"></span><span class="intro-track intro-track-sub"></span><span class="intro-track intro-track-audio"></span><i class="intro-playhead"></i></div>`;
-    // 有AI生圖用生圖當全屏背景，沒有就用canvas生成的暗色剪輯室
-    if (state.introImage) {
+    els.introOverlay.dataset.effect = state.effectLevel;
+    els.introOverlay.classList.remove('intro-fading');
+    els.introOverlay.querySelector('.intro-logo').hidden = !state.introLayers.logo;
+    els.introOverlay.querySelector('.intro-brand').hidden = !state.introLayers.logo;
+    els.introOverlay.querySelector('.intro-rule').hidden = !state.introLayers.logo;
+    els.introOverlay.querySelector('.intro-title').hidden = !state.introLayers.title;
+    els.introOverlay.querySelector('.intro-sub').hidden = !state.introLayers.title;
+    els.introOverlay.querySelector('.intro-timeline').hidden = !state.introLayers.timeline;
+    els.introOverlay.querySelector('.intro-black-overlay').hidden = !state.introLayers.background;
+    // 有AI生圖用生圖當全屏背景，沒有就用canvas生成的暗色剪輯室，背景圖層關閉只留純色
+    if (!state.introLayers.background) {
+      els.introOverlay.style.backgroundImage = '';
+      els.introOverlay.querySelector('.intro-bg-canvas').hidden = true;
+    } else if (state.introImage) {
       els.introOverlay.style.backgroundImage = `url(${state.introImage.src})`;
       els.introOverlay.querySelector('.intro-bg-canvas').hidden = true;
     } else {
@@ -1008,7 +1078,10 @@ els.btnPreviewIntro?.addEventListener('click', () => {
   clearTimers();
   els.introStatus.textContent = '預覽播放中，可跳過，按鈕也可先按';
   show(io.title, io.subtitle, false);
+  // 片頭結尾淡出留白，避免撞正片第一句
+  introPreviewTimers.push(setTimeout(() => els.introOverlay.classList.add('intro-fading'), 2100));
   introPreviewTimers.push(setTimeout(() => show(io.outro, '', true), 2500));
+  introPreviewTimers.push(setTimeout(() => els.introOverlay.classList.add('intro-fading'), 4600));
   introPreviewTimers.push(setTimeout(finish, 5000));
 });
 
@@ -1317,6 +1390,14 @@ window.addEventListener('resize', drawWaveform);
 function setProgress(text, ratio) {
   els.progressText.textContent = text;
   if (ratio != null) els.progressBar.style.width = `${Math.min(100, Math.max(0, ratio * 100))}%`;
+  // 處理完成輕量回饋，只在真的完成時跳一次
+  if (ratio >= 1 && /完成/.test(text) && setProgress.lastDone !== text) {
+    setProgress.lastDone = text;
+    showMicroToast(text);
+    document.body.classList.add('just-finished');
+    setTimeout(() => document.body.classList.remove('just-finished'), 1200);
+  }
+  if (ratio != null && ratio < 1) setProgress.lastDone = '';
 }
 function progressPhase(phase, ratio = null, block = null, totalBlocks = null) {
   const key = `${state.currentIndex}|${phase}`;
@@ -2920,13 +3001,16 @@ function drawEditingRoom(ctx, W, H, accent = '#ffd21f') {
   ctx.fillStyle = 'rgba(255,255,255,0.1)';
   for (let r = 0; r < 2; r++) for (let i = 0; i < 14; i++) ctx.fillRect(W * (0.435 + i * 0.022), H * (0.81 + r * 0.018), W * 0.016, H * 0.01);
 }
-function drawTitleCard(ctx, canvas, title, subtitle, progress = 1) {
+function drawTitleCard(ctx, canvas, title, subtitle, progress = 1, options = {}) {
   const brand = brandKit();
-  const frame = titleCardFrame(progress);
+  const layers = normalizeIntroLayers(options.layers || state.introLayers);
+  const effectLevel = normalizeEffectLevel(options.effectLevel || state.effectLevel);
+  const frame = titleCardFrame(progress, effectLevel);
   const W = canvas.width, H = canvas.height;
   const portrait = W < H;
-  ctx.fillStyle = '#050607'; ctx.fillRect(0, 0, W, H);
-  if (state.introImage) {
+  ctx.fillStyle = '#111111'; ctx.fillRect(0, 0, W, H);
+  if (!layers.background) { /* 背景圖層關閉，只留純色底 */ }
+  else if (state.introImage) {
     const img = state.introImage;
     const scale = Math.max(W / img.naturalWidth, H / img.naturalHeight) * frame.imageScale;
     const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
@@ -2963,8 +3047,9 @@ function drawTitleCard(ctx, canvas, title, subtitle, progress = 1) {
   const logoCx = portrait ? W / 2 : marginX + (H * 0.16) / 2;
   const logoY = titleTop - H * 0.085;
   ctx.save();
-  ctx.globalAlpha = frame.logoRatio;
-  if (state.assets.image?.naturalWidth) {
+  ctx.globalAlpha = layers.logo ? frame.logoRatio : 0;
+  if (!layers.logo) { /* Logo圖層關閉 */ }
+  else if (state.assets.image?.naturalWidth) {
     const img = state.assets.image;
     const iw = Math.min(H * 0.2, logoW * 1.4) * (frame.logoScale || 0.001);
     const ih = iw * img.naturalHeight / img.naturalWidth;
@@ -2995,7 +3080,7 @@ function drawTitleCard(ctx, canvas, title, subtitle, progress = 1) {
   }
   ctx.restore();
   // 品牌名在Logo右邊（直式在下方置中）
-  ctx.globalAlpha = frame.brandAlpha;
+  ctx.globalAlpha = layers.logo ? frame.brandAlpha : 0;
   ctx.fillStyle = brand.accent;
   ctx.font = `900 ${Math.round(H * 0.03)}px "Noto Sans TC", "PingFang TC", sans-serif`;
   if (portrait) ctx.fillText(brand.name, W / 2, logoY + logoH / 2 + H * 0.035, W * 0.8);
@@ -3004,6 +3089,7 @@ function drawTitleCard(ctx, canvas, title, subtitle, progress = 1) {
   // 標題逐行由下揭開加黃色掃過，左對齊（直式置中）
   setFont();
   lines.forEach((line, i) => {
+    if (!layers.title) return;
     const ratio = titleLineRatio(progress, i, lines.length);
     if (ratio <= 0) return;
     const y = titleTop + lineH * (i + 0.5);
@@ -3016,10 +3102,10 @@ function drawTitleCard(ctx, canvas, title, subtitle, progress = 1) {
     ctx.fillStyle = brand.accent;
     ctx.fillRect(x0 - 14, y - lineH / 2, (tw + 28) * Math.min(1, ratio * 1.15), lineH);
     ctx.fillStyle = brand.ink;
-    ctx.fillText(line, portrait ? W / 2 : marginX, y + (1 - ratio) * lineH * 0.35);
+    ctx.fillText(line, portrait ? W / 2 : marginX, y + (1 - ratio) * lineH * 0.35 * frame.travel);
     ctx.restore();
   });
-  if (subtitle) {
+  if (subtitle && layers.title) {
     const subLines = wrapTitleLines(subtitle, 18);
     ctx.globalAlpha = frame.subAlpha;
     ctx.fillStyle = brand.paper;
@@ -3031,7 +3117,7 @@ function drawTitleCard(ctx, canvas, title, subtitle, progress = 1) {
   }
   // 底部時間軸與2.5秒播放頭
   ctx.save();
-  ctx.globalAlpha = frame.timelineAlpha;
+  ctx.globalAlpha = layers.timeline ? frame.timelineAlpha : 0;
   const tx0 = W * 0.07, tx1 = W * 0.93, tw2 = tx1 - tx0;
   const trackColors = ['rgba(255,255,255,0.28)', brand.accent, 'rgba(140,180,220,0.5)'];
   trackColors.forEach((color, t) => {
@@ -3055,6 +3141,11 @@ function drawTitleCard(ctx, canvas, title, subtitle, progress = 1) {
   ctx.lineTo(playX, timelineY - H * 0.016);
   ctx.closePath(); ctx.fill();
   ctx.restore();
+  // 片頭結尾淡出留白，匯出時才套，封面與即時預覽不淡出
+  if (options.fadeOut) {
+    const alpha = introFadeAlpha(progress);
+    if (alpha < 1) { ctx.fillStyle = `rgba(0,0,0,${(1 - alpha).toFixed(3)})`; ctx.fillRect(0, 0, W, H); }
+  }
 }
 
 function drawAssetOverlay(ctx, canvas) {
@@ -3179,8 +3270,8 @@ async function exportBurnedVideo(part = null, aiPart = null, options = {}) {
     const draw = () => {
       const phase = phases[phaseIndex];
       const phaseProgress = phase ? Math.min(1, (Date.now() - phaseStartedAt) / 1000 / Math.max(0.1, phase.duration)) : 1;
-      if (phase?.kind === 'intro') drawTitleCard(ctx, canvas, io.title, io.subtitle, phaseProgress);
-      else if (phase?.kind === 'outro') drawTitleCard(ctx, canvas, io.outro, '', phaseProgress);
+      if (phase?.kind === 'intro') drawTitleCard(ctx, canvas, io.title, io.subtitle, phaseProgress, { fadeOut: true, layers: io.layers, effectLevel: io.effectLevel });
+      else if (phase?.kind === 'outro') drawTitleCard(ctx, canvas, io.outro, '', phaseProgress, { fadeOut: true, layers: io.layers, effectLevel: io.effectLevel });
       else {
         drawVideoContain(ctx, canvas, video);
         if (phase?.kind === 'main') {
@@ -3280,6 +3371,143 @@ renderAll();
 applyOverlayStyle();
 drawWaveform();
 
+// ---------- 範例庫、片頭圖層參數、特效強度與授權清單 ----------
+// 案例庫分類與可複製設定、圖層只改一層、微互動回饋，皆只借概念未複製第三方程式碼素材
+let templateCategory = 'teaching';
+function saveIntroPrefs() {
+  try {
+    localStorage.setItem('ai-subtitle:intro-layers', serializeIntroLayers(state.introLayers));
+    localStorage.setItem('ai-subtitle:effect-level', state.effectLevel);
+    localStorage.setItem('ai-subtitle:template-id', state.templateId || '');
+  } catch {}
+}
+function syncIntroLayerControls() {
+  document.querySelectorAll('[data-intro-layer]').forEach((input) => {
+    input.checked = state.introLayers[input.dataset.introLayer] !== false;
+  });
+  document.querySelectorAll('[data-effect-level]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.effectLevel === state.effectLevel));
+  });
+}
+function renderIntroLayerPreview() {
+  const canvas = els.introLayerPreview;
+  if (!canvas) return;
+  const io = introOutroFor();
+  drawTitleCard(canvas.getContext('2d'), canvas, io.title, io.subtitle, 1,
+    { layers: state.introLayers, effectLevel: state.effectLevel });
+}
+document.querySelectorAll('[data-intro-layer]').forEach((input) => {
+  input.addEventListener('change', () => {
+    state.introLayers = normalizeIntroLayers({ ...state.introLayers, [input.dataset.introLayer]: input.checked });
+    saveIntroPrefs();
+    renderIntroLayerPreview();
+    if (els.introStatus) els.introStatus.textContent = '圖層改好了，預覽與匯出和封面都照這個';
+  });
+});
+document.querySelectorAll('[data-effect-level]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.effectLevel = normalizeEffectLevel(btn.dataset.effectLevel);
+    saveIntroPrefs(); syncIntroLayerControls(); renderIntroLayerPreview();
+    if (els.introStatus) els.introStatus.textContent = `特效強度${effectMotion(state.effectLevel).label}，片頭動畫幅度照這個`;
+    showMicroToast(`特效強度${effectMotion(state.effectLevel).label}`);
+  });
+});
+for (const input of [els.introTitle, els.introSubtitle, els.brandName, els.outroText]) {
+  input?.addEventListener('input', renderIntroLayerPreview);
+}
+syncIntroLayerControls();
+
+function applyTemplate(templateId) {
+  const settings = normalizeTemplateSettings(templateId);
+  if (!settings) return false;
+  const changed = [];
+  if (settings.subtitle) {
+    if (els.subPreset && settings.subtitle.preset) els.subPreset.value = settings.subtitle.preset;
+    if (els.subSize) els.subSize.value = settings.subtitle.size;
+    if (els.subPosition) els.subPosition.value = settings.subtitle.position;
+    if (els.subColor) els.subColor.value = settings.subtitle.color;
+    if (els.subNoPunct) els.subNoPunct.checked = settings.subtitle.noPunctuation;
+    applyOverlayStyle();
+    changed.push('字幕樣式');
+  }
+  if (settings.languages?.length) {
+    if (els.langEn) els.langEn.checked = settings.languages.includes('en');
+    if (els.langTh) els.langTh.checked = settings.languages.includes('th');
+    changed.push('翻譯語言');
+  }
+  if (settings.exportMode) { setExportMode(settings.exportMode); changed.push('匯出模式'); }
+  if (settings.trimSilences !== undefined && els.aiTrim) { els.aiTrim.checked = settings.trimSilences; changed.push('剪停頓'); }
+  if (settings.intro) {
+    if (els.introEnabled) els.introEnabled.checked = settings.intro.enabled;
+    state.introLayers = normalizeIntroLayers(settings.intro.layers);
+    state.effectLevel = normalizeEffectLevel(settings.intro.effectLevel);
+    syncIntroLayerControls(); renderIntroLayerPreview();
+    changed.push('片頭圖層與特效');
+  }
+  state.templateId = settings.id;
+  saveIntroPrefs();
+  const msg = `已套用${settings.name}，${changed.join('、')}都改好了`;
+  if (els.templateStatus) els.templateStatus.textContent = msg;
+  showMicroToast(msg);
+  renderTemplateLibrary();
+  syncWizard();
+  return true;
+}
+function renderTemplateLibrary() {
+  if (!els.templateChips || !els.templateGrid) return;
+  els.templateChips.innerHTML = '';
+  for (const cat of TEMPLATE_CATEGORIES) {
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.textContent = cat.label; btn.dataset.templateCategory = cat.id;
+    btn.setAttribute('aria-pressed', String(cat.id === templateCategory));
+    btn.addEventListener('click', () => { templateCategory = cat.id; renderTemplateLibrary(); });
+    els.templateChips.appendChild(btn);
+  }
+  els.templateGrid.innerHTML = '';
+  for (const template of filterTemplates(templateCategory)) {
+    const card = document.createElement('article');
+    card.className = 'template-card' + (state.templateId === template.id ? ' is-applied' : '');
+    const preview = document.createElement('div');
+    preview.className = `template-preview preview-${template.category}`;
+    const sample = document.createElement('span');
+    sample.textContent = template.preview;
+    preview.appendChild(sample);
+    const name = document.createElement('h4'); name.textContent = template.name;
+    const desc = document.createElement('p'); desc.textContent = template.desc;
+    const actions = document.createElement('div'); actions.className = 'template-actions';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button'; applyBtn.className = 'primary';
+    applyBtn.textContent = state.templateId === template.id ? '已套用' : '一鍵套用';
+    applyBtn.addEventListener('click', () => applyTemplate(template.id));
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button'; copyBtn.textContent = '複製設定';
+    copyBtn.addEventListener('click', async () => {
+      const ok = await copyTextWithFeedback(templateSettingsText(template.id), `已複製${template.name}設定`);
+      if (els.templateStatus) els.templateStatus.textContent = ok
+        ? `已複製${template.name}設定，貼給隊友或AI都看得懂`
+        : '複製失敗，瀏覽器擋住剪貼簿，請再試一次或手動抄設定';
+    });
+    actions.append(applyBtn, copyBtn);
+    card.append(preview, name, desc, actions);
+    els.templateGrid.appendChild(card);
+  }
+}
+renderTemplateLibrary();
+renderIntroLayerPreview();
+
+els.btnDownloadCredits?.addEventListener('click', () => {
+  const file = creditsDownload({
+    fileName: state.currentFile?.name || state.importedName || '影片',
+    templateId: state.templateId,
+    assetImageName: state.assets.imageName || '',
+    assetMusicName: state.assets.musicFile?.name || '',
+  });
+  download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
+  const msg = `授權清單已下載，${file.filename}，交付時一起附上`;
+  if (els.creditsStatus) els.creditsStatus.textContent = msg;
+  showMicroToast('授權清單下載好了');
+});
+
 // ---------- 三步驟精靈 ----------
 const wizardEls = {
   root: $('wizard'), toggle: $('btn-toggle-editor'), finish: $('wizard-finish'),
@@ -3318,22 +3546,35 @@ function selectEntry(entry) {
 }
 document.querySelectorAll('[data-entry]').forEach((btn) => btn.addEventListener('click', () => selectEntry(btn.dataset.entry)));
 const demoRange = $('demo-range'); const demoTrack = $('demo-track');
-function setDemoPlayhead(value) {
-  const pct = Math.max(0, Math.min(100, Number(value) || 0));
+function setDemoPlayhead(value, options = {}) {
+  let pct = Math.max(0, Math.min(100, Number(value) || 0));
+  // 拖曳靠近候選切點自動吸附，沒有字幕時吸附示範切點52%
+  if (options.snap) {
+    const zh = typeof currentZhCues === 'function' ? currentZhCues() : [];
+    const candidates = zh?.length ? cutCandidates(zh, Math.max(timelineDuration(), ...zh.map((c) => c.end)), { silences: state.silences }) : [];
+    const points = candidates.length ? candidates.map((c) => c.cut / c.total * 100) : [52];
+    const snapped = snapToCut(pct, points, 2.5);
+    if (snapped.snapped) {
+      pct = snapped.value;
+      demoTrack?.classList.add('is-snapped');
+      const hint = document.querySelector('[data-i18n="demoHint"]');
+      if (hint) hint.textContent = candidates.length ? '已吸附候選切點' : '已吸附示範切點';
+    } else demoTrack?.classList.remove('is-snapped');
+  }
   if (demoRange) demoRange.value = pct;
   const head = $('demo-playhead'); if (head) head.style.left = `${pct}%`;
   demoTrack?.setAttribute('aria-valuenow', String(Math.round(pct)));
   const sec = Math.round(739 * pct / 100);
   const time = $('demo-time'); if (time) time.textContent = formatClock(sec);
 }
-demoRange?.addEventListener('input', () => setDemoPlayhead(demoRange.value));
+demoRange?.addEventListener('input', () => setDemoPlayhead(demoRange.value, { snap: true }));
 demoTrack?.addEventListener('pointerdown', (e) => {
-  const move = (ev) => { const r = demoTrack.getBoundingClientRect(); setDemoPlayhead((ev.clientX - r.left) / r.width * 100); };
+  const move = (ev) => { const r = demoTrack.getBoundingClientRect(); setDemoPlayhead((ev.clientX - r.left) / r.width * 100, { snap: true }); };
   move(e); demoTrack.setPointerCapture?.(e.pointerId);
   const up = () => { demoTrack.removeEventListener('pointermove', move); demoTrack.removeEventListener('pointerup', up); };
   demoTrack.addEventListener('pointermove', move); demoTrack.addEventListener('pointerup', up);
 });
-demoTrack?.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setDemoPlayhead(Number(demoRange?.value || 52) + (e.key === 'ArrowRight' ? 2 : -2)); } });
+demoTrack?.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setDemoPlayhead(Number(demoRange?.value || 52) + (e.key === 'ArrowRight' ? 2 : -2), { snap: true }); } });
 setDemoPlayhead(52);
 // 電影感示範：播放頭自動來回掃，使用者一拖就停，減少動態不自動播
 let demoAuto = !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -3447,6 +3688,11 @@ wizardEls.root?.addEventListener('drop', (e) => {
   };
   assign(els.fileInput, media);
   assign(els.alignedInput, subs);
+  if (media.length || subs.length) {
+    wizardEls.root.classList.add('drop-success');
+    setTimeout(() => wizardEls.root.classList.remove('drop-success'), 900);
+    showMicroToast(`放好了，影片${media.length}支、字幕${subs.length}份`);
+  } else showMicroToast('這個檔案格式不支援，放影片或SRT字幕');
   setTimeout(syncWizard, 300);
 });
 els.fileInput?.addEventListener('change', () => setTimeout(syncWizard, 100));
@@ -3489,6 +3735,30 @@ function renderCutRecommend() {
   $('cut-recommend-lower').textContent = rec.lowerSummary;
   $('cut-recommend-lengths').textContent = `上集${formatClock(rec.upperDuration)}，${rec.upperCount}句，下集${formatClock(rec.lowerDuration)}，${rec.lowerCount}句，中英泰照同一個切點`;
   $('btn-use-cut').textContent = `用這個切點 ${formatClock(rec.cut)}`;
+  // 候選切點清單，點了套用，也可自己改時間
+  const listBox = $('cut-candidates');
+  if (listBox) {
+    listBox.innerHTML = '';
+    const zh = currentZhCues();
+    const candidates = cutCandidates(zh, rec.total, { silences: state.silences });
+    const heading = document.createElement('p');
+    heading.className = 'cut-candidates-head';
+    heading.textContent = `候選切點${candidates.length}個，點一個套用，不滿意可自己改`;
+    listBox.appendChild(heading);
+    for (const cand of candidates) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cut-candidate' + (Math.abs((chosen ?? rec.cut) - cand.cut) < 1 ? ' is-chosen' : '');
+      btn.setAttribute('aria-pressed', String(Math.abs((chosen ?? rec.cut) - cand.cut) < 1));
+      const title = document.createElement('strong');
+      title.textContent = `${cand.rank === 1 ? '最推薦 ' : ''}${formatClock(cand.cut)}`;
+      const detail = document.createElement('span');
+      detail.textContent = `上集${formatClock(cand.upperDuration)}，下集${formatClock(cand.lowerDuration)}，${cand.reason}`;
+      btn.append(title, detail);
+      btn.addEventListener('click', () => { applyCut(cand.cut, false); showMicroToast(`切點改成${formatClock(cand.cut)}`); });
+      listBox.appendChild(btn);
+    }
+  }
   return rec;
 }
 $('btn-use-cut')?.addEventListener('click', () => {
@@ -3888,6 +4158,7 @@ function currentProjectInput() {
       enabled: els.introEnabled?.checked !== false,
       title: els.introTitle?.value || '', subtitle: els.introSubtitle?.value || '',
       outro: els.outroText?.value || '', brand: els.brandName?.value || 'AI字幕',
+      layers: state.introLayers, effectLevel: state.effectLevel, templateId: state.templateId,
     },
     rules: {
       glossary: els.glossary.value, deleteWords: els.deleteWords.value,
@@ -3929,6 +4200,10 @@ async function importProjectFile(file) {
   if (els.introSubtitle) els.introSubtitle.value = project.intro.subtitle;
   if (els.outroText) els.outroText.value = project.intro.outro;
   if (els.brandName) els.brandName.value = project.intro.brand;
+  state.introLayers = normalizeIntroLayers(project.intro.layers);
+  state.effectLevel = normalizeEffectLevel(project.intro.effectLevel);
+  state.templateId = project.intro.templateId || '';
+  saveIntroPrefs(); syncIntroLayerControls(); renderIntroLayerPreview(); renderTemplateLibrary();
   if (project.rules.glossary) els.glossary.value = project.rules.glossary;
   if (project.rules.deleteWords) els.deleteWords.value = project.rules.deleteWords;
   if (project.rules.replaceRules) els.replaceRules.value = project.rules.replaceRules;

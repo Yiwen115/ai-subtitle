@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#08080a">
 <meta name="description" content="免費AI字幕，上字幕與中英泰對照切片，繁體字幕自然斷句">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-2000">
-<link rel="modulepreload" href="lib.js?v=20261231-2000">
+<link rel="stylesheet" href="styles.css?v=20261231-2030">
+<link rel="modulepreload" href="lib.js?v=20261231-2030">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -21,7 +21,7 @@
     <button id="btn-command-palette" type="button" title="搜尋指令、字幕與註記，快捷鍵Ctrl+K">指令</button>
     <button id="btn-toggle-editor" type="button">編輯</button>
   </div>
-  <nav class="steps" aria-label="步驟"><ol>
+  <nav class="steps" aria-label="步驟"><span class="steps-indicator" id="steps-indicator" aria-hidden="true"></span><ol>
     <li><a href="#step-upload" data-step-link="1" data-goto-tab="material" aria-current="step">素材</a></li>
     <li><a href="#step-proof" data-step-link="2" data-goto-tab="proof">字幕</a></li>
     <li><a href="#step-review" data-step-link="3" data-goto-tab="review">確認</a></li>
@@ -87,6 +87,7 @@
         <p id="cut-recommend-upper"></p>
         <p id="cut-recommend-lower"></p>
         <p id="cut-recommend-lengths"></p>
+        <div class="cut-candidates" id="cut-candidates" aria-label="候選切點清單"></div>
         <div class="cut-recommend-actions">
           <button type="button" id="btn-use-cut">用這個切點</button>
           <button type="button" id="btn-edit-cut">自己改時間</button>
@@ -105,6 +106,24 @@
       <div class="wizard-result" id="wizard-result" aria-live="polite"></div>
     </li>
   </ol>
+  <section class="before-after" aria-label="前後對照">
+    <div class="before-after-row">
+      <div class="before-after-cell"><span class="before-after-tag">上字幕前</span><div class="before-after-screen plain"><i class="ba-play" aria-hidden="true"></i></div><p>只有影片，聽一句打一句</p></div>
+      <span class="before-after-arrow" aria-hidden="true">→</span>
+      <div class="before-after-cell"><span class="before-after-tag is-after">上字幕後</span><div class="before-after-screen"><i class="ba-play" aria-hidden="true"></i><strong class="ba-caption">水下文化資產的價值</strong><span class="ba-caption-en">Value of underwater heritage</span></div><p>繁體字幕自動上好，中英泰對照</p></div>
+    </div>
+    <div class="before-after-row">
+      <div class="before-after-cell"><span class="before-after-tag">切片前</span><div class="before-after-track"><i></i></div><p>一支12分19秒，平台放不下</p></div>
+      <span class="before-after-arrow" aria-hidden="true">→</span>
+      <div class="before-after-cell"><span class="before-after-tag is-after">切片後</span><div class="before-after-track is-split"><i class="ba-upper">上集06:10</i><i class="ba-lower">下集06:09</i></div><p>自然切上下集，字幕一起切</p></div>
+    </div>
+  </section>
+  <section class="template-library" id="template-library" aria-label="範例庫">
+    <div class="template-library-head"><h3>範例庫</h3><p>先看小預覽，套用就真的改好，也可複製設定帶走</p></div>
+    <div class="template-chips" id="template-chips" role="group" aria-label="範例分類"></div>
+    <div class="template-grid" id="template-grid"></div>
+    <p class="template-status" id="template-status" role="status" aria-live="polite"></p>
+  </section>
   <details class="ai-assistant" aria-label="AI助手">
     <summary><span class="ai-assistant-mark" aria-hidden="true">✦</span><span data-i18n="assistant">AI助手</span><span class="ai-assistant-inline-note" data-i18n="assistantNote">問切點、狀態或怎麼改</span></summary>
     <p class="ai-assistant-note">用白話聊天或下指令都行，我懂全部功能，也會看目前放了什麼</p>
@@ -195,6 +214,20 @@
           <input id="brand-name" type="text" value="AI字幕" maxlength="20">
           <label class="field-label" for="outro-text">片尾</label>
           <input id="outro-text" type="text" value="謝謝觀看">
+          <p class="field-label">片頭圖層，改一層立刻預覽，不用整支重做</p>
+          <div class="intro-layer-toggles">
+            <label class="check-label"><input type="checkbox" data-intro-layer="background" checked>背景</label>
+            <label class="check-label"><input type="checkbox" data-intro-layer="logo" checked>Logo</label>
+            <label class="check-label"><input type="checkbox" data-intro-layer="title" checked>標題</label>
+            <label class="check-label"><input type="checkbox" data-intro-layer="timeline" checked>底部時間軸</label>
+          </div>
+          <p class="field-label">特效強度</p>
+          <div class="effect-levels" role="group" aria-label="特效強度">
+            <button type="button" data-effect-level="simple" aria-pressed="false">簡潔</button>
+            <button type="button" data-effect-level="standard" aria-pressed="true">標準</button>
+            <button type="button" data-effect-level="bold" aria-pressed="false">吸睛</button>
+          </div>
+          <canvas id="intro-layer-preview" class="intro-layer-preview" width="640" height="360" aria-label="片頭即時預覽"></canvas>
           <div class="stack">
             <button id="btn-ai-intro">AI產生片頭片尾</button>
             <button id="btn-preview-intro">預覽</button>
@@ -352,6 +385,14 @@
             <p class="note" id="project-status" role="status"></p>
           </div>
         </details>
+        <details class="fold more" id="credits-section">
+          <summary>授權清單</summary>
+          <div class="fold-body">
+            <p class="note">把字型、素材、範本、模型與開源概念的來源、授權與是否修改打包成一份清單，交付時一起附上</p>
+            <div class="stack"><button id="btn-download-credits" type="button">下載授權清單</button></div>
+            <p class="note" id="credits-status" role="status"></p>
+          </div>
+        </details>
         <details class="fold more" id="pd-mcp-section">
           <summary>威力導演MCP</summary>
           <div class="fold-body">
@@ -433,6 +474,7 @@
   <div class="splitter splitter-h" id="splitter-h" role="separator" aria-orientation="horizontal" aria-label="拖曳調整時間軸高度" tabindex="0" title="拖曳調整時間軸高度，雙擊重設"></div>
 </main>
 
+<div id="micro-toast" class="micro-toast" role="status" aria-live="polite" hidden></div>
 <div id="command-palette" class="command-palette" hidden role="dialog" aria-modal="true" aria-label="指令面板">
   <div class="command-palette-box">
     <input id="command-palette-input" type="search" placeholder="搜尋指令、字幕文字或註記" autocomplete="off" aria-label="搜尋指令、字幕文字或註記">
@@ -441,6 +483,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=20261231-2000"></script>
+<script type="module" src="app.js?v=20261231-2030"></script>
 </body>
 </html>

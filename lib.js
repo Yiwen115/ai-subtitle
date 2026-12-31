@@ -2662,16 +2662,17 @@ export function wrapTitleLines(title = '', maxPerLine = 11) {
 }
 // Logo動畫字卡是時間的純函數，可逐格seek、匯出每一格都一致，不閃爍
 // 順序：Logo標誌進場 → 品牌名與細線 → 標題逐行揭開 → 副標淡入
-export function titleCardFrame(progress = 1) {
+export function titleCardFrame(progress = 1, effect = 'standard') {
   const p = Math.min(1, Math.max(0, Number(progress) || 0));
   const ease = (x) => { const t = Math.min(1, Math.max(0, x)); return 1 - (1 - t) * (1 - t); };
-  const back = (x) => { const t = Math.min(1, Math.max(0, x)); const c = 1.70158; return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2; };
+  const motion = effectMotion(effect);
+  const back = (x) => { const t = Math.min(1, Math.max(0, x)); const c = 1.70158 * motion.overshoot; return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2; };
   return { barRatio: ease((p - 0.18) / 0.3), highlightRatio: ease((p - 0.3) / 0.45),
     logoRatio: ease(p / 0.28), logoScale: Math.max(0, back(p / 0.32)),
     brandAlpha: ease((p - 0.2) / 0.25), titleRatio: ease((p - 0.32) / 0.45),
     titleAlpha: ease((p - 0.32) / 0.3), subAlpha: ease((p - 0.68) / 0.28),
     playheadRatio: p, timelineAlpha: ease(p / 0.2),
-    imageScale: 1.06 - 0.06 * ease(p) };
+    imageScale: 1 + motion.zoom * (1 - ease(p)), travel: motion.travel, fadeOutAlpha: introFadeAlpha(p) };
 }
 // 標題第i行在整體進度下的揭開比例，逐行錯開
 export function titleLineRatio(progress = 1, index = 0, lineCount = 1) {
@@ -3601,6 +3602,9 @@ export function serializeProject(input = {}) {
       subtitle: cleanCueText(input.intro?.subtitle || ''),
       outro: cleanCueText(input.intro?.outro || ''),
       brand: cleanCueText(input.intro?.brand || 'AI字幕') || 'AI字幕',
+      layers: normalizeIntroLayers(input.intro?.layers),
+      effectLevel: normalizeEffectLevel(input.intro?.effectLevel),
+      templateId: String(input.intro?.templateId || '').slice(0, 60),
     },
     rules: {
       glossary: String(input.rules?.glossary || '').slice(0, 20000),
@@ -3646,4 +3650,223 @@ export function parseProjectFile(text = '') {
   }
   const project = serializeProject({ ...data, cues });
   return { ok: true, project };
+}
+
+// ---------- 範例庫、片頭圖層、特效強度、候選切點與授權清單 ----------
+// 概念學自Threads分享的案例庫分類與可複製設定、片頭圖層參數、候選結果可微調、
+// Motion Prompt與Anime.js與Amicro的動效詞彙和微互動，皆只借概念，未複製程式碼或素材
+export const TEMPLATE_CATEGORIES = [
+  { id: 'teaching', label: '教學' },
+  { id: 'bilingual', label: '雙語對照' },
+  { id: 'slice', label: '切片' },
+  { id: 'intro', label: '片頭' },
+];
+export const INTRO_LAYER_KEYS = ['background', 'logo', 'title', 'timeline'];
+export const INTRO_LAYER_LABELS = { background: '背景', logo: 'Logo', title: '標題', timeline: '底部時間軸' };
+export function normalizeIntroLayers(input = {}) {
+  const src = input && typeof input === 'object' ? input : {};
+  return Object.fromEntries(INTRO_LAYER_KEYS.map((key) => [key, src[key] !== false]));
+}
+export function serializeIntroLayers(layers = {}) {
+  return JSON.stringify(normalizeIntroLayers(layers));
+}
+export function parseIntroLayers(text = '') {
+  try { return normalizeIntroLayers(JSON.parse(String(text || '{}'))); }
+  catch { return normalizeIntroLayers(); }
+}
+export const EFFECT_LEVELS = [
+  { id: 'simple', label: '簡潔' },
+  { id: 'standard', label: '標準' },
+  { id: 'bold', label: '吸睛' },
+];
+export function normalizeEffectLevel(level) {
+  return EFFECT_LEVELS.some((item) => item.id === level) ? level : 'standard';
+}
+export function effectMotion(level = 'standard') {
+  const id = normalizeEffectLevel(level);
+  if (id === 'simple') return { id, label: '簡潔', overshoot: 0.25, zoom: 0.015, travel: 0.35, durationScale: 0.8 };
+  if (id === 'bold') return { id, label: '吸睛', overshoot: 1.7, zoom: 0.11, travel: 1.6, durationScale: 1.15 };
+  return { id, label: '標準', overshoot: 1, zoom: 0.06, travel: 1, durationScale: 1 };
+}
+// 片頭最後一段淡出並留白，接正片第一句不撞在一起，封面不套淡出
+export function introFadeAlpha(progress = 1) {
+  const p = Math.min(1, Math.max(0, Number(progress) || 0));
+  if (p <= 0.86) return 1;
+  return Math.max(0, 1 - (p - 0.86) / 0.14);
+}
+
+export const TEMPLATE_LIBRARY = [
+  { id: 'teaching-clean', category: 'teaching', name: '教學乾淨白字', desc: '白字放下方，摩課師錄影最穩', preview: '水下文化資產的價值',
+    settings: { subtitle: { preset: 'clean', size: 30, position: 'bottom', color: 'white', noPunctuation: true } } },
+  { id: 'teaching-big', category: 'teaching', name: '教學大字版', desc: '字放大一點，投影與手機都好讀', preview: '接下來看第一個例子',
+    settings: { subtitle: { preset: 'clean', size: 38, position: 'bottom', color: 'white', noPunctuation: true } } },
+  { id: 'bilingual-zh-en', category: 'bilingual', name: '中英對照黃字', desc: '中文上譯文下，黃字一眼找到目前句', preview: '水下文化資產，Underwater heritage',
+    settings: { subtitle: { preset: 'yellow', size: 34, position: 'bottom', color: 'yellow', noPunctuation: true }, languages: ['en'] } },
+  { id: 'bilingual-zh-th', category: 'bilingual', name: '中泰對照白字', desc: '中泰同一切點，字體大小留給泰文空間', preview: '水下文化資產，มรดกใต้น้ำ',
+    settings: { subtitle: { preset: 'clean', size: 32, position: 'bottom', color: 'white', noPunctuation: true }, languages: ['th'] } },
+  { id: 'slice-together', category: 'slice', name: '切片燒字幕版', desc: '上下集字幕直接燒進影片，另附SRT', preview: '上集06:10，下集06:09',
+    settings: { exportMode: 'together', trimSilences: true, subtitle: { preset: 'clean', size: 30, position: 'bottom', color: 'white', noPunctuation: true } } },
+  { id: 'slice-separate', category: 'slice', name: '切片分開版', desc: '乾淨影片加SRT，進威力導演再自己排', preview: '乾淨影片加中英泰SRT',
+    settings: { exportMode: 'separate', trimSilences: false, subtitle: { preset: 'clean', size: 30, position: 'bottom', color: 'white', noPunctuation: true } } },
+  { id: 'intro-studio', category: 'intro', name: '剪輯室片頭', desc: '暗背景加Logo加標題加底部時間軸', preview: 'AI字幕，教學影片上集',
+    settings: { intro: { enabled: true, layers: { background: true, logo: true, title: true, timeline: true }, effectLevel: 'standard' } } },
+  { id: 'intro-minimal', category: 'intro', name: '簡潔標題片頭', desc: '只留標題，背景與時間軸關掉', preview: '教學影片上集',
+    settings: { intro: { enabled: true, layers: { background: false, logo: false, title: true, timeline: false }, effectLevel: 'simple' } } },
+  { id: 'intro-bold', category: 'intro', name: '吸睛片頭', desc: 'Logo與標題進場幅度大一點', preview: 'AI字幕，重點一次看懂',
+    settings: { intro: { enabled: true, layers: { background: true, logo: true, title: true, timeline: true }, effectLevel: 'bold' } } },
+];
+export function filterTemplates(category = 'teaching') {
+  const id = TEMPLATE_CATEGORIES.some((item) => item.id === category) ? category : 'teaching';
+  return TEMPLATE_LIBRARY.filter((item) => item.category === id);
+}
+export function templateById(id = '') {
+  return TEMPLATE_LIBRARY.find((item) => item.id === id) || null;
+}
+// 套用設定先正規化，介面照這份真的改字幕樣式、片頭圖層、特效與匯出模式
+export function normalizeTemplateSettings(templateOrId) {
+  const template = typeof templateOrId === 'string' ? templateById(templateOrId) : templateOrId;
+  if (!template) return null;
+  const settings = template.settings || {};
+  const out = { id: template.id, name: template.name, category: template.category };
+  if (settings.subtitle) {
+    const style = normalizeSubtitleStyle(settings.subtitle);
+    out.subtitle = { preset: style.preset, size: style.size, position: style.position, color: style.color, noPunctuation: style.noPunctuation };
+  }
+  if (settings.intro) {
+    out.intro = { enabled: settings.intro.enabled !== false,
+      layers: normalizeIntroLayers(settings.intro.layers),
+      effectLevel: normalizeEffectLevel(settings.intro.effectLevel) };
+  }
+  if (settings.exportMode) out.exportMode = normalizeExportMode(settings.exportMode);
+  if (settings.trimSilences !== undefined) out.trimSilences = settings.trimSilences !== false;
+  if (Array.isArray(settings.languages)) out.languages = normalizeTranslationTargets(settings.languages);
+  return out;
+}
+export function templateSettingsText(templateOrId) {
+  const settings = normalizeTemplateSettings(templateOrId);
+  if (!settings) return '';
+  const lines = [`範例，${settings.name}`];
+  if (settings.subtitle) {
+    const s = settings.subtitle;
+    lines.push(`字幕樣式，${SUBTITLE_STYLE_PRESETS[s.preset]?.label || s.preset}，字大小${s.size}，位置${{ top: '上', middle: '中', bottom: '下' }[s.position]}，顏色${{ white: '白', yellow: '黃', black: '黑' }[s.color]}，${s.noPunctuation ? '無標點' : '保留標點'}`);
+  }
+  if (settings.languages?.length) lines.push(`翻譯語言，${settings.languages.map((lang) => TRANSLATION_LANGUAGES[lang]?.label || lang).join('、')}`);
+  if (settings.exportMode) lines.push(`匯出模式，${exportModePlan(settings.exportMode).label}`);
+  if (settings.trimSilences !== undefined) lines.push(`剪停頓，${settings.trimSilences ? '開' : '關'}`);
+  if (settings.intro) {
+    const on = INTRO_LAYER_KEYS.filter((key) => settings.intro.layers[key]).map((key) => INTRO_LAYER_LABELS[key]);
+    lines.push(`片頭圖層，${on.length ? on.join('、') : '全部關閉'}，特效強度${effectMotion(settings.intro.effectLevel).label}`);
+  }
+  lines.push('來源，AI字幕範例庫，本站自製設定，可自由複製使用');
+  return lines.join('\n');
+}
+
+// 候選切點不只給一個，教學邏輯與長度平衡一起評分，使用者可自己挑再微調
+function cutReasonFor(nextText, gap) {
+  const text = String(nextText || '').trim();
+  if (/^(例如|舉個例子|比如|像是)/.test(text)) return '上集講完概念，下集開始舉例子，教學邏輯最乾淨';
+  if (/^(那|另外|接下來|再來|首先|第二|第三|最後|所以接下來|我們再|換)/.test(text)) return '下一句換主題，切在主題交界';
+  if (gap >= 1.5) return `切點前有${gap.toFixed(1)}秒停頓，不會切斷句子`;
+  return '上下集長度接近，切在完整句子後面';
+}
+export function cutCandidates(cues, duration = 0, options = {}) {
+  const list = [...(cues || [])]
+    .filter((c) => c && Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start && c.text?.trim())
+    .sort((a, b) => a.start - b.start);
+  if (list.length < 2) return [];
+  const total = Math.max(Number(duration) || 0, ...list.map((c) => c.end));
+  if (total < 120) return [];
+  const silences = (options.silences || []).filter((s) => Number.isFinite(s?.start) && Number.isFinite(s?.end));
+  const scored = [];
+  for (let i = 0; i < list.length - 1; i++) {
+    const lastUpper = list[i];
+    const firstLower = list[i + 1];
+    const cut = Math.min(firstLower.start, Math.max(lastUpper.end, (lastUpper.end + firstLower.start) / 2));
+    const ratio = cut / total;
+    if (ratio < 0.25 || ratio > 0.75) continue;
+    const gap = Math.max(0, firstLower.start - lastUpper.end);
+    const nextText = String(firstLower.text || '').trim();
+    let score = 100 - Math.abs(ratio - 0.5) * 160;
+    if (/^(例如|舉個例子|比如|像是)/.test(nextText)) score += 26;
+    else if (/^(那|另外|接下來|再來|首先|第二|第三|最後|所以接下來|我們再|換)/.test(nextText)) score += 20;
+    score += Math.min(18, gap * 6);
+    if (silences.some((s) => Math.abs((s.start + s.end) / 2 - cut) <= 3)) score += 10;
+    scored.push({ cut, total, score: Math.round(score * 10) / 10, gap,
+      upperDuration: cut, lowerDuration: total - cut,
+      upperCount: i + 1, lowerCount: list.length - i - 1,
+      upperLastText: shortCueText(lastUpper.text), lowerFirstText: shortCueText(firstLower.text),
+      upperSummary: `上集到「${shortCueText(lastUpper.text)}」`,
+      lowerSummary: `下集從「${shortCueText(firstLower.text)}」開始`,
+      reason: cutReasonFor(nextText, gap) });
+  }
+  scored.sort((a, b) => b.score - a.score || Math.abs(a.cut - total / 2) - Math.abs(b.cut - total / 2));
+  const picked = [];
+  const minGap = Math.max(30, total * 0.07);
+  for (const item of scored) {
+    if (picked.some((p) => Math.abs(p.cut - item.cut) < minGap)) continue;
+    picked.push(item);
+    if (picked.length >= 4) break;
+  }
+  // 推薦切點一定在清單裡，排第一，方便跟舊版面對照
+  const rec = recommendCut(list, total, { silences });
+  if (rec && !picked.some((p) => Math.abs(p.cut - rec.cut) < 1)) {
+    picked.unshift({ ...rec, score: Math.round(((picked[0]?.score || 100) + 1) * 10) / 10 });
+    picked.splice(4);
+  } else if (rec) {
+    const at = picked.findIndex((p) => Math.abs(p.cut - rec.cut) < 1);
+    if (at > 0) picked.unshift(picked.splice(at, 1)[0]);
+  }
+  return picked.slice(0, 4).map((item, index) => ({ ...item, rank: index + 1 }));
+}
+// 拖示範時間軸靠近候選切點自動吸附，吸附後回傳切點本身
+export function snapToCut(value, candidates = [], threshold = 2) {
+  const v = Number(value);
+  if (!Number.isFinite(v)) return { value: v, snapped: false, cut: null };
+  let best = null;
+  for (const item of candidates || []) {
+    const cut = Number(typeof item === 'number' ? item : item?.cut);
+    if (!Number.isFinite(cut)) continue;
+    const distance = Math.abs(cut - v);
+    if (distance <= threshold && (!best || distance < best.distance)) best = { cut, distance };
+  }
+  return best ? { value: best.cut, snapped: true, cut: best.cut } : { value: v, snapped: false, cut: null };
+}
+
+// 授權清單，字型素材範本模型與開源概念分開記，是否修改也寫清
+export const CREDIT_ENTRIES = [
+  { kind: '字型', name: '系統字型，Noto Sans TC與PingFang TC等裝置內建字型', source: '使用者裝置', license: '依裝置與字型本身授權，本站未打包字型檔', modified: '未修改' },
+  { kind: '素材', name: '使用者自己上傳的圖片、Logo、音樂與影片片段', source: '使用者提供', license: '權利歸使用者或原權利人，本站不主張權利', modified: '只在瀏覽器本機疊加與混音，不上傳保存' },
+  { kind: '素材', name: 'AI生圖片頭背景', source: '免費雲端Workers AI，FLUX.1 schnell', license: '依Cloudflare與模型條款，商用前自行確認', modified: '標題由本站字卡疊加，圖片本身未改作' },
+  { kind: '素材', name: 'SimReady素材', source: 'SimReady', license: 'CC BY，使用時必須標示來源與作者', modified: '本站未內建此素材，真的用進成品時要在清單補上實際檔案與作者' },
+  { kind: '範本', name: '範例庫字幕樣式與片頭設定', source: 'AI字幕本站自製', license: '可自由複製使用', modified: '本站原創設定' },
+  { kind: '模型', name: 'Whisper語音辨識模型', source: 'OpenAI Whisper，瀏覽器端量化版與免費雲端版', license: 'MIT', modified: '未修改模型，只做繁體轉換與自然斷句後處理' },
+  { kind: '模型', name: '翻譯模型，M2M100與opus-mt與NLLB', source: 'Meta與Helsinki-NLP等公開模型', license: '依各模型授權，NLLB為CC-BY-NC-4.0，商用前另外確認', modified: '未修改模型，譯文經本站檢查與人工確認' },
+  { kind: '開源概念', name: 'Motion Prompt動效詞彙與選效果介面', source: 'showheyohtaki/motion-prompt', license: 'MIT', modified: '只借概念，未複製程式碼或素材' },
+  { kind: '開源概念', name: 'Anime.js時間軸與緩動概念', source: 'Anime.js', license: 'MIT', modified: '只借概念，未複製程式碼，未打包函式庫' },
+  { kind: '開源概念', name: 'Amicro微互動概念', source: 'Amicro', license: 'MIT', modified: '只借概念，未複製程式碼或素材' },
+  { kind: '開源概念', name: 'WeftCut指令面板與時間註記', source: 'WeftCut/WeftCut', license: 'MIT', modified: '只借概念，未複製程式碼' },
+  { kind: '開源概念', name: 'Concat改逐字稿就改影片', source: 'jub0t/Concat', license: 'AGPL-3.0', modified: '只借概念，絕不複製程式碼' },
+  { kind: '開源概念', name: 'Orkas-VideoStudio交付驗收與本機專案', source: 'Orkas-AI/Orkas-VideoStudio', license: 'MIT', modified: '只借概念，未複製程式碼' },
+  { kind: '付費工具', name: 'Descript、VEED、CapCut、HeyGen、ElevenLabs、Runway、Fomofly等付費工具', source: '各服務官方', license: '付費或專有授權，本站不嵌入、不接付費API、不複製模板素材', modified: '只參考操作概念，功能由本站免費實作' },
+];
+export function creditsText(options = {}) {
+  const fileName = basicSimplifiedToTraditional(String(options.fileName || '影片')).replace(/\.[^.]+$/, '') || '影片';
+  const template = options.templateId ? templateById(options.templateId) : null;
+  const lines = [
+    `授權清單，${fileName}`,
+    '這份清單記錄成品用到的字型、素材、範本、模型與開源概念來源',
+    '',
+  ];
+  if (template) lines.push(`本次套用範例，${template.name}，本站自製設定，可自由複製使用`, '');
+  if (options.assetImageName) lines.push(`本次使用者圖片，${basicSimplifiedToTraditional(options.assetImageName)}，權利歸使用者或原權利人`, '');
+  if (options.assetMusicName) lines.push(`本次使用者音樂，${basicSimplifiedToTraditional(options.assetMusicName)}，權利歸使用者或原權利人`, '');
+  for (const entry of CREDIT_ENTRIES) {
+    lines.push(`【${entry.kind}】${entry.name}`, `來源，${entry.source}`, `授權，${entry.license}`, `是否修改，${entry.modified}`, '');
+  }
+  lines.push('提醒，真的把第三方素材用進成品時，把實際檔案名、作者與授權連結補進這份清單再一起交付');
+  return lines.join('\n');
+}
+export function creditsDownload(options = {}) {
+  const fileName = basicSimplifiedToTraditional(String(options.fileName || '影片')).replace(/\.[^.]+$/, '') || '影片';
+  return { filename: `${fileName}-授權清單.txt`, text: '\ufeff' + creditsText(options) };
 }

@@ -20,6 +20,9 @@ import {
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, powerDirectorMcpGuide, powerDirectorMcpInstructionFile, ASSISTANT_TOPICS, normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   searchCommandPalette, normalizeTacks, addTack, removeTack, batchChangeSummary, serializeProject, projectFileDownload, parseProjectFile, COMMAND_PALETTE_COMMANDS,
+  TEMPLATE_CATEGORIES, filterTemplates, normalizeTemplateSettings, templateSettingsText,
+  normalizeIntroLayers, serializeIntroLayers, parseIntroLayers, EFFECT_LEVELS, normalizeEffectLevel, effectMotion, introFadeAlpha,
+  cutCandidates, snapToCut, CREDIT_ENTRIES, creditsDownload,
   setReferenceModel, referenceTranslationMemoryLookup, referenceCorrectionSuggestions, editingStyleProfile, editingStyleSummary, applyEditingStyle, editingStyleSkillMarkdown, shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
 } from './lib.js';
 
@@ -1070,8 +1073,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-2000'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-2000"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-2030'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-2030"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1140,6 +1143,128 @@ check('剪輯軟體版面左欄中預覽右逐字稿底多軌頂匯出', () => {
   assert.ok(readme.includes('OpenReel') && readme.includes('ComeCut') && readme.includes('只借'), '開源只借概念');
 });
 
+
+check('範例庫分類篩選、套用設定正規化與複製文字', () => {
+  assert.deepEqual(TEMPLATE_CATEGORIES.map((c) => c.label), ['教學', '雙語對照', '切片', '片頭']);
+  for (const cat of TEMPLATE_CATEGORIES) assert.ok(filterTemplates(cat.id).length >= 2, cat.id);
+  assert.equal(filterTemplates('不存在').every((t) => t.category === 'teaching'), true);
+  const teaching = normalizeTemplateSettings('teaching-big');
+  assert.equal(teaching.subtitle.size, 38);
+  assert.equal(teaching.subtitle.position, 'bottom');
+  const bilingual = normalizeTemplateSettings('bilingual-zh-en');
+  assert.equal(bilingual.subtitle.preset, 'yellow');
+  assert.deepEqual(bilingual.languages, ['en']);
+  const slice = normalizeTemplateSettings('slice-separate');
+  assert.equal(slice.exportMode, 'separate');
+  assert.equal(slice.trimSilences, false);
+  const intro = normalizeTemplateSettings('intro-minimal');
+  assert.deepEqual(intro.intro.layers, { background: false, logo: false, title: true, timeline: false });
+  assert.equal(intro.intro.effectLevel, 'simple');
+  assert.equal(normalizeTemplateSettings('沒有這個'), null);
+  const text = templateSettingsText('intro-studio');
+  for (const needle of ['範例，剪輯室片頭', '片頭圖層，背景、Logo、標題、底部時間軸', '特效強度標準']) {
+    assert.ok(text.includes(needle), text);
+  }
+  assert.ok(!text.includes('。'), '複製設定不用句號');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const needle of ['applyTemplate(template.id)', 'copyTextWithFeedback(templateSettingsText(template.id)',
+    '複製失敗，瀏覽器擋住剪貼簿', 'els.subSize.value = settings.subtitle.size', 'setExportMode(settings.exportMode)']) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+  for (const needle of ['id="template-library"', 'id="template-chips"', 'id="template-grid"', '範例庫', '前後對照', '上字幕前', '切片後']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+});
+
+check('候選切點2到4個、理由長度與示範軸吸附', () => {
+  const cues = [];
+  for (let i = 0; i < 74; i++) {
+    cues.push({ start: i * 10, end: i * 10 + 8, text: i === 37 ? '例如博卡喇號就是一個例子' : i === 25 ? '接下來換一個主題說明' : `第${i + 1}句教學內容說明` });
+  }
+  const candidates = cutCandidates(cues, 740, { silences: [{ start: 368, end: 372 }] });
+  assert.ok(candidates.length >= 2 && candidates.length <= 4, `候選${candidates.length}個`);
+  assert.equal(candidates[0].rank, 1);
+  for (const cand of candidates) {
+    assert.ok(cand.cut > 0 && cand.cut < 740);
+    assert.ok(Math.abs(cand.upperDuration + cand.lowerDuration - 740) < 0.01);
+    assert.ok(cand.reason.length >= 8, cand.reason);
+    assert.ok(cand.upperCount + cand.lowerCount === cues.length);
+  }
+  assert.ok(candidates.some((c) => Math.abs(c.cut - 370) < 12), '教學邏輯切點要在候選裡');
+  assert.deepEqual(cutCandidates(cues.slice(0, 3), 60), []);
+  assert.deepEqual(snapToCut(51, [52], 2.5), { value: 52, snapped: true, cut: 52 });
+  assert.equal(snapToCut(10, candidates.map((c) => c.cut / c.total * 100), 2.5).snapped, false);
+  assert.equal(snapToCut(candidates[0].cut + 1, candidates, 2).value, candidates[0].cut);
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const needle of ['cut-candidates', '候選切點${candidates.length}個', 'applyCut(cand.cut, false)', 'snapToCut(pct, points, 2.5)', '已吸附候選切點']) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+});
+
+check('授權清單內容、BOM與付費工具邊界', () => {
+  const file = creditsDownload({ fileName: '2-2.mp4', templateId: 'teaching-clean', assetImageName: '校徽.png' });
+  assert.equal(file.filename, '2-2-授權清單.txt');
+  assert.equal(file.text.charCodeAt(0), 0xfeff, 'UTF-8 with BOM');
+  for (const needle of ['授權清單，2-2', '本次套用範例，教學乾淨白字', '校徽.png',
+    '【字型】', '【素材】', '【範本】', '【模型】', '【開源概念】',
+    'Motion Prompt', 'Anime.js', 'Amicro', 'MIT', 'SimReady', 'CC BY，使用時必須標示來源與作者',
+    '付費工具', '本站不嵌入、不接付費API、不複製模板素材', '是否修改，']) {
+    assert.ok(file.text.includes(needle), `授權清單要有${needle}`);
+  }
+  assert.ok(!file.text.includes('。'), '授權清單不用句號');
+  assert.ok(CREDIT_ENTRIES.every((e) => e.kind && e.name && e.source && e.license && e.modified));
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(app.includes('creditsDownload({'));
+  assert.ok(html.includes('id="btn-download-credits"'));
+});
+
+check('片頭圖層開關序列化、專案檔還原與淡出留白', () => {
+  const layers = normalizeIntroLayers({ background: false, title: true, 多的: false });
+  assert.deepEqual(layers, { background: false, logo: true, title: true, timeline: true });
+  assert.deepEqual(parseIntroLayers(serializeIntroLayers(layers)), layers);
+  assert.deepEqual(parseIntroLayers('壞掉'), { background: true, logo: true, title: true, timeline: true });
+  const project = serializeProject({ cues: [{ start: 0, end: 2, text: '第一句' }],
+    intro: { enabled: true, title: '標題', layers, effectLevel: 'bold', templateId: 'intro-bold' } });
+  assert.deepEqual(project.intro.layers, layers);
+  assert.equal(project.intro.effectLevel, 'bold');
+  assert.equal(project.intro.templateId, 'intro-bold');
+  assert.equal(introFadeAlpha(0.5), 1);
+  assert.ok(introFadeAlpha(0.95) > 0 && introFadeAlpha(0.95) < 1);
+  assert.equal(introFadeAlpha(1), 0);
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const needle of ['data-intro-layer="background"', 'data-intro-layer="timeline"', 'id="intro-layer-preview"']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+  for (const needle of ['renderIntroLayerPreview()', 'layers.timeline ? frame.timelineAlpha : 0',
+    'options.fadeOut', 'intro-fading', '預覽與匯出和封面都照這個']) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+});
+
+check('特效強度三檔、預設標準與動畫幅度', () => {
+  assert.deepEqual(EFFECT_LEVELS.map((e) => e.label), ['簡潔', '標準', '吸睛']);
+  assert.equal(normalizeEffectLevel('不存在'), 'standard');
+  assert.equal(normalizeEffectLevel('bold'), 'bold');
+  assert.ok(effectMotion('simple').overshoot < effectMotion('standard').overshoot);
+  assert.ok(effectMotion('bold').overshoot > effectMotion('standard').overshoot);
+  assert.ok(effectMotion('bold').travel > effectMotion('simple').travel);
+  assert.ok(titleCardFrame(0.2, 'bold').logoScale !== titleCardFrame(0.2, 'simple').logoScale);
+  assert.equal(titleCardFrame(1).fadeOutAlpha, 0);
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  for (const needle of ['data-effect-level="simple"', 'data-effect-level="standard"', 'data-effect-level="bold"']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+  assert.ok(app.includes("localStorage.setItem('ai-subtitle:effect-level', state.effectLevel)"));
+  assert.ok(css.includes('prefers-reduced-motion:reduce'));
+  assert.ok(css.includes('.micro-toast'));
+  assert.ok(css.includes('.steps-indicator'));
+});
+
 await Promise.all(pendingChecks);
 console.log(`\n全部${passed}項測試通過`);
 
@@ -1187,7 +1312,7 @@ check('AI片頭片尾生圖備案與品牌套件封面摘要逐字稿',()=>{
   const worker=readFileSync(new URL('./worker/src/index.js',import.meta.url),'utf8');
   for(const id of ['brand-name','btn-thumbnail','btn-summary','summary-box','btn-transcript-view']) assert.ok(html.includes(`id="${id}"`),id);
   assert.ok(app.includes("cloudFetch('/intro-image'")); assert.ok(app.includes('暗色剪輯室片頭'));
-  assert.ok(app.includes('drawTitleCard(ctx, canvas, io.title, io.subtitle, phaseProgress)'),'匯出帶動畫進度');
+  assert.ok(app.includes('drawTitleCard(ctx, canvas, io.title, io.subtitle, phaseProgress, { fadeOut: true'),'匯出帶動畫進度');
   assert.ok(worker.includes('@cf/black-forest-labs/flux-1-schnell') && worker.includes("'/intro-image'"));
   const readme=readFileSync(new URL('./README.md',import.meta.url),'utf8');
   assert.ok(readme.includes('HyperFrames') && readme.includes('只借概念'));
@@ -1494,7 +1619,7 @@ check('參考模型斷句詞庫修正翻譯記憶與三語對齊', () => {
   assert.equal(naturalSegmentCues(aligned, []).length, 2, '對齊句不合併重切');
   assert.ok(wrapChineseText(aligned[0].text).split('\n').every((l) => [...l].length <= 15), '長句匯出逐行15字');
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes("fetch('reference-model.json?v=20261231-2000')"), '網站載入模型');
+  assert.ok(app.includes("fetch('reference-model.json?v=20261231-2030')"), '網站載入模型');
   assert.ok(app.includes('preserveAligned'), '對照軌存在時保留對齊');
 });
 
@@ -1634,7 +1759,7 @@ check('設計品味定版，焦點看得見、微互動快、減少動態全停'
     assert.ok(css.includes(needle), `設計層要有${needle}`);
   }
   assert.ok(html.includes('name="theme-color"'), '主題色');
-  assert.ok(html.includes('styles.css?v=20261231-2000'), '快取版本2000');
+  assert.ok(html.includes('styles.css?v=20261231-2030'), '快取版本2030');
 });
 
 check('指令面板搜尋指令、字幕與註記', () => {

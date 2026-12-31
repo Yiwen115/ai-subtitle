@@ -1007,6 +1007,9 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   for (const t of ['放影片','放字幕','完成上下集','選中英泰字幕','btn-toggle-editor','wizard-finish']) assert.ok(html.includes(t), t);
   assert.ok(html.includes('class="wizard-mode"') || html.includes('wizard-mode'));
   assert.ok(css.includes('body.wizard-mode .editor'));
+  assert.ok(css.includes('grid-template-columns:minmax(0,1fr)'), '手機精靈要單欄全寬');
+  assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
+  assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');

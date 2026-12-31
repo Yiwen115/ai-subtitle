@@ -335,3 +335,21 @@ button:disabled{opacity:.55;color:#c9c9cf}
   .wizard-card{padding:24px 20px}
   .wizard-head{margin-bottom:24px}
 }
+
+/* 手機精靈強制單欄全寬，避免grid欄寬被內容撐開只剩右半 */
+@media (max-width:900px){
+  html,body{width:100%;max-width:100%;overflow-x:hidden}
+  .topbar{width:100%;justify-content:space-between;flex-wrap:nowrap}
+  .brand{min-width:0;flex:1 1 auto}
+  .brand h1{white-space:nowrap}
+  .top-actions{flex:0 0 auto;margin-left:auto;align-items:center}
+  .wizard{width:100%;max-width:none;margin:0;padding:28px 16px 48px}
+  .wizard-head,.wizard-steps,.wizard-card{width:100%;max-width:100%;min-width:0}
+  .wizard-steps{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+  .wizard-card{grid-column:1/-1}
+  .wizard-card>*{min-width:0;max-width:100%}
+  .wizard-primary,.wizard-mode button{white-space:normal;word-break:keep-all;overflow-wrap:normal;line-height:1.35}
+  .wizard-mode{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .wizard-langs li{min-width:0}
+  .wizard-langs span,.wizard-langs em{white-space:nowrap}
+}

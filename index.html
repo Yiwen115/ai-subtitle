@@ -11,7 +11,7 @@
   <div class="brand"><svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 15h6M7 11h10"/></svg><h1>AI字幕</h1></div>
   <p id="progress-text" class="progress-text" role="status"></p>
   <div class="top-actions">
-    <button id="btn-auto" class="primary" disabled>自動完成</button>
+    <button id="btn-auto" class="primary" disabled>完成一部片</button>
     <a class="tool-btn" href="#step-export" data-step-link="4" data-goto-tab="export">匯出</a>
   </div>
   <nav class="steps" aria-label="步驟"><ol>
@@ -29,6 +29,8 @@
       <div class="preview-wrap">
         <video id="video" controls playsinline preload="metadata"></video>
         <div id="subtitle-overlay" aria-live="off"></div>
+        <img id="asset-overlay" alt="" hidden>
+        <div id="intro-overlay" hidden></div>
       </div>
     </div>
     <div class="transport">
@@ -65,7 +67,46 @@
       <input id="import-input" class="visually-hidden" type="file" accept=".srt,.txt">
       <div id="file-queue" class="file-queue"></div>
       <p id="file-info" class="note"></p>
-      <div id="part-list" class="part-list" aria-label="分段"></div>
+            <div id="part-list" class="part-list" aria-label="分段"></div>
+      <button id="btn-ai-edit" class="primary big" disabled>AI剪片</button>
+      <div id="ai-plan" class="ai-plan" aria-live="polite"></div>
+      <label class="check-label ai-trim"><input id="ai-trim-silence" type="checkbox" checked>剪停頓</label>
+      <button id="btn-ai-export" class="big" disabled>匯出剪好影片+字幕</button>
+      <details class="fold more">
+        <summary>片頭片尾</summary>
+        <div class="fold-body">
+          <label class="check-label"><input id="intro-enabled" type="checkbox" checked>加上片頭片尾</label>
+          <label class="field-label" for="intro-title">標題</label>
+          <input id="intro-title" type="text" placeholder="影片標題">
+          <label class="field-label" for="intro-subtitle">副標</label>
+          <input id="intro-subtitle" type="text" placeholder="上集">
+          <label class="field-label" for="outro-text">片尾</label>
+          <input id="outro-text" type="text" value="謝謝觀看">
+          <div class="stack">
+            <button id="btn-ai-intro">AI產生片頭片尾</button>
+            <button id="btn-preview-intro">預覽</button>
+          </div>
+          <p id="intro-status" class="note" role="status"></p>
+        </div>
+      </details>
+      <details class="fold more">
+        <summary>素材加入</summary>
+        <div class="fold-body">
+          <label class="drop-btn secondary" for="asset-image-input">加圖片或Logo</label>
+          <input id="asset-image-input" class="visually-hidden" type="file" accept="image/*">
+          <label class="field-label" for="asset-position">位置</label>
+          <select id="asset-position"><option value="top-right" selected>右上</option><option value="top-left">左上</option><option value="bottom-right">右下</option><option value="bottom-left">左下</option></select>
+          <label class="field-label" for="asset-size">大小</label>
+          <input id="asset-size" type="range" min="8" max="30" step="1" value="14">
+          <label class="drop-btn secondary" for="asset-music-input">加背景音樂</label>
+          <input id="asset-music-input" class="visually-hidden" type="file" accept="audio/*">
+          <label class="field-label" for="music-volume">音樂音量</label>
+          <input id="music-volume" type="range" min="0" max="60" step="1" value="15">
+          <label class="drop-btn secondary" for="asset-clip-input">加影片片段</label>
+          <input id="asset-clip-input" class="visually-hidden" type="file" accept="video/*" multiple>
+          <div id="asset-list" class="asset-list"></div>
+        </div>
+      </details>
       <details class="fold more">
         <summary>更多</summary>
         <div class="fold-body">

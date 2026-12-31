@@ -16,6 +16,7 @@ import {
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
+  planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
 } from './lib.js';
 
 let passed = 0;
@@ -849,6 +850,49 @@ check('影片預覽不消失回歸檢查', () => {
     '先匯入SRT再選影片不能清掉字幕');
   assert.ok(app.includes('第${part.index}段影片+字幕'), '每段要有影片+字幕一起匯出主按鈕');
   assert.ok(app.includes('選影片才能一起匯出影片'), '沒影片時要短句提示');
+});
+
+check('AI剪片教學邏輯切點、剪停頓、字幕重排', () => {
+  const cues = [
+    { id: '1', start: 10, end: 14, text: '水下文化資產的價值' },
+    { id: '2', start: 20, end: 24, text: '有歷史的價值' },
+    { id: '3', start: 24, end: 25, text: '嗯啊' },
+    { id: '4', start: 330, end: 334, text: '也有很多故事的價值' },
+    { id: '5', start: 334, end: 340, text: '例如這個博卡喇號' },
+    { id: '6', start: 400, end: 403, text: '這類似一個事件' },
+    { id: '7', start: 403, end: 410, text: '廣丙艦這一艘船' },
+    { id: '8', start: 730, end: 739, text: '水下文化資產的再利用' },
+  ];
+  const plan = planAiEdit(cues, 739);
+  assert.equal(plan.parts.length, 2);
+  assert.ok(plan.cuts[0] >= 333 && plan.cuts[0] <= 335, `教學切點應在舉例前，實際${plan.cuts[0]}`);
+  assert.ok(plan.trimCount >= 2 && plan.totalTrimSeconds > 100);
+  assert.equal(plan.fillerCount, 1);
+  assert.ok(plan.parts[0].editedDuration < plan.parts[0].duration - 100);
+  assert.ok(plan.parts[1].cues[0].start < 1, '第二段字幕歸零');
+  assert.ok(!plan.parts.flatMap((p) => p.cues).some((c) => c.text === '嗯啊'));
+  const noTrim = planAiEdit(cues, 739, { trimSilences: false });
+  assert.equal(noTrim.trimCount, 0);
+  assert.equal(verifyAiEdit(plan).ok, true);
+  const file = aiEditSrtDownload({ ...plan.parts[1], cues: offsetCues(plan.parts[1].cues, 3) }, '2-2.mp4');
+  assert.equal(file.filename, '2-2-AI剪片第2段-字幕.srt');
+  assert.ok(file.text.startsWith('\ufeff1\n00:00:03,'));
+});
+
+check('片頭片尾規則產生與位移', () => {
+  const io = ruleBasedIntroOutro([{ start: 0, end: 4, text: '水下文化資產的價值' }], '2-2.mp4', 1, 2);
+  assert.equal(io.title, '2 2');
+  assert.ok(io.subtitle.includes('上集'));
+  assert.equal(io.outro, '下集見');
+  assert.equal(normalizeIntroOutro({ enabled: false }).enabled, false);
+  assert.equal(offsetCues([{ start: 1, end: 2, text: '好' }], 3)[0].start, 4);
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const id of ['btn-ai-edit', 'ai-trim-silence', 'btn-ai-export', 'intro-title', 'btn-ai-intro', 'asset-image-input', 'asset-music-input', 'asset-clip-input']) {
+    assert.ok(html.includes(`id="${id}"`), id);
+  }
+  assert.ok(html.includes('完成一部片') && html.includes('AI剪片'));
+  assert.ok(app.includes('completeFilm') && app.includes('drawTitleCard') && app.includes('drawAssetOverlay'));
 });
 
 await Promise.all(pendingChecks);

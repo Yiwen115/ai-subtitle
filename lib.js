@@ -1940,11 +1940,15 @@ function partCandidateList(input, cues) {
     const sentenceEnd = /[。！？!?…]$/.test(String(cue.text || '').trim());
     const next = sorted[i + 1];
     // 下一句換主題（那、另外、接下來、第二…）是上下集最自然的切點，加分高於一般句尾
-    const topicStart = next && /^(那|另外|接下來|再來|首先|第二|第三|最後|好|所以接下來|我們再|換)|^.{1,10}(這一艘|這艘船|這一台|這一個主題)/.test(String(next.text || '').trim());
-    add(cue.end, (sentenceEnd ? 3 : 1) + (topicStart ? 18 : 0), topicStart ? 'topic-gap' : 'sentence-end');
+    const nextText = String(next?.text || '').trim();
+    const topicStart = next && /^(那|另外|接下來|再來|首先|第二|第三|最後|好|所以接下來|我們再|換)|^.{1,10}(這一艘|這艘船|這一台|這一個主題)/.test(nextText);
+    // 教學邏輯：講完概念、下一句開始舉例（例如／舉個例子）是最適合上下集的交界，優先級最高
+    const exampleStart = next && /^(例如|舉個例子|比如|像是)/.test(nextText);
+    const bonus = (topicStart ? 18 : 0) + (exampleStart ? 30 : 0);
+    add(cue.end, (sentenceEnd ? 3 : 1) + bonus, (topicStart || exampleStart) ? 'topic-gap' : 'sentence-end');
     if (next && next.start > cue.end) {
       const gap = next.start - cue.end;
-      add((cue.end + next.start) / 2, 2 + Math.min(4, gap) + (topicStart ? 18 : 0), topicStart ? 'topic-gap' : 'cue-gap', gap);
+      add((cue.end + next.start) / 2, 2 + Math.min(4, gap) + bonus, (topicStart || exampleStart) ? 'topic-gap' : 'cue-gap', gap);
     }
   });
   return list;
@@ -2071,4 +2075,151 @@ export function transcriptionBlocks(parts, blockSeconds = 120) {
     }
   }
   return blocks;
+}
+
+// ---------- AI剪片計畫：上下集、剪長停頓、字幕重排 ----------
+// 借鑑ffmpeg-skill的本機剪停頓與完成後驗收概念，只借概念、不複製程式碼
+export const AI_EDIT_GAP_SECONDS = 1.5;
+export const AI_EDIT_KEEP_PADDING_SECONDS = 0.3;
+const FILLER_ONLY_RE = /^[嗯啊呃欸喔哦唉…\s，。、,.!?！？]+$/;
+
+export function isFillerOnlyCue(cue) {
+  const text = String(cue?.text || '').trim();
+  return Boolean(text) && FILLER_ONLY_RE.test(text);
+}
+
+export function planAiEdit(cues, duration, options = {}) {
+  const list = [...(cues || [])]
+    .filter((c) => c && Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start)
+    .sort((a, b) => a.start - b.start);
+  const cueEnd = list.length ? Math.max(...list.map((c) => c.end)) : 0;
+  const total = Math.max(0, Number(duration) || cueEnd);
+  const trimSilences = options.trimSilences !== false;
+  const gapThreshold = Math.max(0.5, Number(options.gapThresholdSeconds) || AI_EDIT_GAP_SECONDS);
+  const padding = Math.max(0, Number(options.keepPaddingSeconds ?? AI_EDIT_KEEP_PADDING_SECONDS));
+  const fillerCues = list.filter(isFillerOnlyCue);
+
+  // 長停頓：句間空檔（無字幕時用音訊靜音段），剪中間、兩邊各留padding不切太緊
+  const gaps = [];
+  if (list.length) {
+    if (list[0].start > gapThreshold) gaps.push({ start: 0, end: list[0].start });
+    for (let i = 0; i < list.length - 1; i++) {
+      if (list[i + 1].start - list[i].end > gapThreshold) gaps.push({ start: list[i].end, end: list[i + 1].start });
+    }
+    if (total - cueEnd > gapThreshold) gaps.push({ start: cueEnd, end: total });
+  } else {
+    for (const s of options.silences || []) {
+      const start = Number(s?.start); const end = Number(s?.end);
+      if (Number.isFinite(start) && Number.isFinite(end) && end - start > gapThreshold) gaps.push({ start, end });
+    }
+  }
+  const trims = trimSilences
+    ? gaps.map((g) => {
+      const start = g.start === 0 ? 0 : g.start + padding;
+      const end = g.end >= total ? total : g.end - padding;
+      return { start, end, duration: Math.max(0, end - start), gapStart: g.start, gapEnd: g.end };
+    }).filter((t) => t.duration > 0.1)
+    : [];
+
+  const baseParts = total ? planNaturalParts(total, {
+    silences: options.silences || [], cues: list,
+    searchWindowSeconds: options.searchWindowSeconds || 90,
+  }) : [];
+  const trimmedBefore = (time, from) => trims
+    .filter((t) => t.end <= time && t.start >= from - 0.001)
+    .reduce((sum, t) => sum + t.duration, 0);
+
+  const parts = baseParts.map((part) => {
+    const partTrims = trims.filter((t) => t.end > part.start && t.start < part.end);
+    const keptSegments = [];
+    let cursor = part.start;
+    for (const trim of partTrims) {
+      const s = Math.max(cursor, trim.start); const e = Math.min(part.end, trim.end);
+      if (s > cursor) keptSegments.push({ start: cursor, end: s });
+      cursor = Math.max(cursor, e);
+    }
+    if (cursor < part.end) keptSegments.push({ start: cursor, end: part.end });
+    const editedDuration = keptSegments.reduce((sum, s) => sum + (s.end - s.start), 0);
+    const retimedCues = list
+      .filter((c) => c.end > part.start && c.start < part.end && !isFillerOnlyCue(c))
+      .map((c) => {
+        const start = Math.max(c.start, part.start);
+        const end = Math.min(c.end, part.end);
+        const shift = part.start + trimmedBefore(start, part.start);
+        return { ...c, text: cleanCueText(c.text), start: Math.max(0, start - shift), end: Math.max(0.1, end - shift) };
+      })
+      .filter((c) => c.text && c.end > c.start);
+    return {
+      ...part, keptSegments, editedDuration,
+      trimCount: partTrims.length,
+      trimSeconds: partTrims.reduce((sum, t) => sum + t.duration, 0),
+      cues: retimedCues,
+    };
+  });
+
+  return {
+    duration: total, trimSilences, parts,
+    cuts: parts.slice(0, -1).map((p) => p.end),
+    trims, trimCount: trims.length,
+    totalTrimSeconds: trims.reduce((sum, t) => sum + t.duration, 0),
+    fillerCues, fillerCount: fillerCues.length,
+    editedDuration: parts.reduce((sum, p) => sum + p.editedDuration, 0),
+  };
+}
+
+export function aiEditSrtDownload(planPart, fileName = '字幕') {
+  const base = String(fileName || '字幕').replace(/\.[^.]+$/, '') || '字幕';
+  return srtDownload(planPart?.cues || [], `${base}-AI剪片第${planPart?.index || 1}段`);
+}
+
+// ---------- 自動驗收：時間同步、繁體、段長 ----------
+export function verifyAiEdit(plan) {
+  const warnings = [];
+  let cueCount = 0;
+  for (const part of plan?.parts || []) {
+    let prevEnd = -1;
+    for (const cue of part.cues || []) {
+      cueCount++;
+      if (!(cue.end > cue.start)) warnings.push(`第${part.index}段字幕時間錯誤`);
+      if (cue.start < prevEnd - 0.001) warnings.push(`第${part.index}段字幕時間重疊`);
+      if (cue.text !== cleanCueText(cue.text)) warnings.push(`第${part.index}段有非繁體或多餘標點`);
+      prevEnd = Math.max(prevEnd, cue.end);
+    }
+    if (prevEnd > part.editedDuration + 1) warnings.push(`第${part.index}段字幕超出影片長度`);
+    if (!(part.editedDuration > 0)) warnings.push(`第${part.index}段長度錯誤`);
+  }
+  return { ok: warnings.length === 0, warnings: [...new Set(warnings)], cueCount };
+}
+
+// ---------- 片頭片尾 ----------
+export function normalizeIntroOutro(input = {}) {
+  const dur = (v) => Math.min(10, Math.max(0, Number(v ?? 3) || 0));
+  return {
+    enabled: input.enabled !== false,
+    title: cleanCueText(input.title || ''),
+    subtitle: cleanCueText(input.subtitle || ''),
+    outro: cleanCueText(input.outro || '謝謝觀看'),
+    introSeconds: dur(input.introSeconds),
+    outroSeconds: dur(input.outroSeconds),
+  };
+}
+export function offsetCues(cues, offsetSeconds) {
+  const offset = Math.max(0, Number(offsetSeconds) || 0);
+  return (cues || []).map((c) => ({ ...c, start: c.start + offset, end: c.end + offset }));
+}
+// 規則萃取產生片頭片尾：只用檔名與逐字稿原句截短，不編造事實
+export function ruleBasedIntroOutro(cues, fileName = '', partIndex = 1, partCount = 1) {
+  const list = (cues || []).filter((c) => c?.text?.trim() && !isFillerOnlyCue(c));
+  const base = String(fileName || '').replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+  const shorten = (text, max) => {
+    const clean = cleanCueText(text).replace(/[，。、；：！？,.!?;:]/g, '');
+    return clean.length > max ? clean.slice(0, max) : clean;
+  };
+  const title = shorten(base || list[0]?.text || '教學影片', 24);
+  const partLabel = partCount === 2 ? (partIndex === 1 ? '上集' : '下集')
+    : partCount > 1 ? `第${partIndex}段` : '';
+  const topic = shorten(list.find((c) => cleanCueText(c.text).length >= 6)?.text || '', 20);
+  const subtitle = [partLabel, topic && topic !== title ? topic : ''].filter(Boolean).join('，');
+  const outro = partCount > 1 && partIndex < partCount ? '下集見' : '謝謝觀看';
+  return normalizeIntroOutro({ enabled: true, title, subtitle, outro, introSeconds: 3, outroSeconds: 3 });
 }

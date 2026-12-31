@@ -12,6 +12,7 @@ import {
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, formatEta, wrapChineseText,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
+  planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -36,6 +37,13 @@ const els = {
   btnExportVideo: $('btn-export-video'), btnCancelVideo: $('btn-cancel-video'),
   videoExportStatus: $('video-export-status'), videoExportResult: $('video-export-result'),
   partList: $('part-list'), partExportList: $('part-export-list'),
+  btnAiEdit: $('btn-ai-edit'), aiPlan: $('ai-plan'), aiTrim: $('ai-trim-silence'), btnAiExport: $('btn-ai-export'),
+  introEnabled: $('intro-enabled'), introTitle: $('intro-title'), introSubtitle: $('intro-subtitle'),
+  outroText: $('outro-text'), btnAiIntro: $('btn-ai-intro'), btnPreviewIntro: $('btn-preview-intro'),
+  introStatus: $('intro-status'), introOverlay: $('intro-overlay'), assetOverlay: $('asset-overlay'),
+  assetImage: $('asset-image-input'), assetPosition: $('asset-position'), assetSize: $('asset-size'),
+  assetMusic: $('asset-music-input'), musicVolume: $('music-volume'),
+  assetClip: $('asset-clip-input'), assetList: $('asset-list'),
 };
 
 const state = {
@@ -52,7 +60,8 @@ const state = {
   chromeTranslators: new Map(),
   peaks: null, peaksFor: null, wavePromise: null, waveStart: 0, waveDrag: null,
   pendingCorrection: null, exportingVideo: false, cancelVideoExport: false, lastOverlayText: null,
-  parts: [], blocks: [], silences: [],
+  parts: [], blocks: [], silences: [], aiEditPlan: null, completingFilm: false,
+  assets: { image: null, imageName: '', musicFile: null, musicUrl: null, clips: [] },
 };
 
 // ---------- 步驟導覽與區塊展開 ----------
@@ -572,6 +581,163 @@ async function exportPartTogether(part) {
   await exportBurnedVideo(part);
 }
 
+
+// ---------- AI剪片：計畫、片頭片尾、素材 ----------
+function introOutroFor(partIndex = 1, partCount = 1) {
+  const fallback = ruleBasedIntroOutro(state.cues, state.currentFile?.name || state.importedName, partIndex, partCount);
+  return normalizeIntroOutro({
+    enabled: els.introEnabled?.checked !== false,
+    title: els.introTitle?.value.trim() || fallback.title,
+    subtitle: els.introSubtitle?.value.trim() || fallback.subtitle,
+    outro: els.outroText?.value.trim() || fallback.outro,
+    introSeconds: 3, outroSeconds: 3,
+  });
+}
+function currentAiPlan() {
+  convertAllTraditional();
+  state.aiEditPlan = planAiEdit(state.cues, timelineDuration(), {
+    silences: state.silences, trimSilences: els.aiTrim?.checked !== false,
+  });
+  return state.aiEditPlan;
+}
+function renderAiPlan() {
+  if (!state.cues.length) { els.aiPlan.innerHTML = '<p>先選影片，再按完成一部片</p>'; return null; }
+  const plan = currentAiPlan();
+  const qa = verifyAiEdit(plan);
+  const lines = [];
+  if (plan.cuts.length) lines.push(`切點 ${plan.cuts.map((c) => formatClock(c)).join('、')}`);
+  lines.push(plan.trimCount ? `剪掉${plan.trimCount}段停頓，共${Math.round(plan.totalTrimSeconds)}秒` : '沒有長停頓要剪');
+  if (plan.fillerCount) lines.push(`贅詞句${plan.fillerCount}句不顯示`);
+  for (const part of plan.parts) {
+    const io = introOutroFor(part.index, plan.parts.length);
+    const extra = io.enabled ? io.introSeconds + io.outroSeconds : 0;
+    lines.push(`第${part.index}段 ${formatClock(part.editedDuration + extra)}`);
+  }
+  lines.push(qa.ok ? '驗收通過，時間同步、繁體' : `驗收待確認，${qa.warnings[0]}`);
+  els.aiPlan.innerHTML = lines.map((line) => `<p>${line}</p>`).join('');
+  els.btnAiExport.disabled = !state.currentFile || state.exportingVideo;
+  return plan;
+}
+els.btnAiEdit?.addEventListener('click', () => { renderAiPlan(); });
+els.aiTrim?.addEventListener('change', () => { if (state.aiEditPlan) renderAiPlan(); });
+
+async function exportAiEditAll() {
+  const plan = renderAiPlan();
+  if (!plan || !state.currentFile) { els.aiPlan.innerHTML = '<p>先選影片</p>'; return false; }
+  for (const part of plan.parts) {
+    const io = introOutroFor(part.index, plan.parts.length);
+    const offsetPart = { ...part, cues: offsetCues(part.cues, io.enabled ? io.introSeconds : 0) };
+    const file = aiEditSrtDownload(offsetPart, state.currentFile.name);
+    download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
+    const ok = await exportBurnedVideo(part, part);
+    if (!ok) return false;
+  }
+  return true;
+}
+els.btnAiExport?.addEventListener('click', exportAiEditAll);
+
+els.btnAiIntro?.addEventListener('click', async () => {
+  els.introStatus.textContent = '產生中';
+  let generated = null;
+  // 雲端Worker若有/generate就用，沒有就規則萃取，不編造事實
+  try {
+    const data = await cloudFetch('/generate', {
+      transcript: state.cues.slice(0, 80).map((c) => c.text).join(''),
+      filename: state.currentFile?.name || state.importedName || '',
+    });
+    if (data?.title) generated = normalizeIntroOutro(data);
+  } catch { /* 退回規則萃取 */ }
+  if (!generated) generated = ruleBasedIntroOutro(state.cues, state.currentFile?.name || state.importedName, 1, currentAiPlan().parts.length || 1);
+  els.introEnabled.checked = true;
+  els.introTitle.value = generated.title;
+  els.introSubtitle.value = generated.subtitle;
+  els.outroText.value = generated.outro;
+  els.introStatus.textContent = '好了，可直接改';
+});
+els.btnPreviewIntro?.addEventListener('click', () => {
+  const io = introOutroFor();
+  const show = (title, sub) => {
+    els.introOverlay.innerHTML = `<div class="intro-title"></div><div class="intro-sub"></div>`;
+    els.introOverlay.querySelector('.intro-title').textContent = title;
+    els.introOverlay.querySelector('.intro-sub').textContent = sub;
+    els.introOverlay.hidden = false;
+  };
+  show(io.title, io.subtitle);
+  setTimeout(() => show(io.outro, ''), 1800);
+  setTimeout(() => { els.introOverlay.hidden = true; }, 3200);
+});
+
+function renderAssets() {
+  const rows = [];
+  if (state.assets.imageName) rows.push(`圖片 ${state.assets.imageName}`);
+  if (state.assets.musicFile) rows.push(`音樂 ${state.assets.musicFile.name}`);
+  state.assets.clips.forEach((clip, i) => rows.push(`片段${i + 1} ${clip.name}`));
+  els.assetList.innerHTML = rows.map((row) => `<div></div>`).join('');
+  [...els.assetList.children].forEach((el, i) => { el.textContent = rows[i]; });
+}
+function applyAssetOverlay() {
+  const pos = els.assetPosition.value;
+  const img = els.assetOverlay;
+  img.style.width = `${els.assetSize.value}%`;
+  img.style.top = pos.startsWith('top') ? '4%' : '';
+  img.style.bottom = pos.startsWith('bottom') ? '10%' : '';
+  img.style.left = pos.endsWith('left') ? '4%' : '';
+  img.style.right = pos.endsWith('right') ? '4%' : '';
+}
+els.assetImage?.addEventListener('change', () => {
+  const file = els.assetImage.files[0]; if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    state.assets.image = img; state.assets.imageName = file.name;
+    els.assetOverlay.src = img.src; els.assetOverlay.hidden = false;
+    applyAssetOverlay(); renderAssets();
+  };
+  img.src = URL.createObjectURL(file);
+});
+els.assetPosition?.addEventListener('change', applyAssetOverlay);
+els.assetSize?.addEventListener('input', applyAssetOverlay);
+els.assetMusic?.addEventListener('change', () => {
+  const file = els.assetMusic.files[0]; if (!file) return;
+  state.assets.musicFile = file;
+  if (state.assets.musicUrl) URL.revokeObjectURL(state.assets.musicUrl);
+  state.assets.musicUrl = URL.createObjectURL(file);
+  renderAssets();
+});
+els.assetClip?.addEventListener('change', () => {
+  state.assets.clips.push(...els.assetClip.files);
+  renderAssets();
+});
+
+// ---------- 完成一部片：一鍵辨識、整理、AI剪片、燒字幕、驗收、下載 ----------
+async function completeFilm() {
+  if (state.completingFilm || state.autoRunning || state.exportingVideo) return;
+  if (!state.currentFile) { setProgress('先選影片', null); return; }
+  state.completingFilm = true;
+  updateBusyButtons();
+  try {
+    if (!state.cues.length) {
+      setProgress('1/5 辨識繁體字幕', 0.05);
+      await runAuto(0);
+    }
+    if (!state.cues.length) { setProgress('辨識失敗，沒有字幕', null); return; }
+    setProgress('2/5 自然斷句去贅詞', 0.4);
+    const processed = autoProcessCues(state.cues, glossary(), userRules());
+    state.cues = processed.cues; state.issues = processed.issues;
+    renderAll(); autosave();
+    setProgress('3/5 AI剪片', 0.55);
+    const plan = renderAiPlan();
+    const qa = verifyAiEdit(plan);
+    setProgress('4/5 燒字幕匯出', 0.65);
+    const ok = await exportAiEditAll();
+    if (!ok) { setProgress('匯出未完成', null); return; }
+    setProgress(qa.ok ? '5/5 完成，驗收通過' : `5/5 完成，驗收待確認${qa.warnings.length}項`, 1);
+    openStep('step-export'); setCurrentStep(4);
+  } finally {
+    state.completingFilm = false;
+    updateBusyButtons();
+  }
+}
+
 // ---------- 波形時間軸：拖字幕塊改時間、防重疊 ----------
 function timelineDuration() {
   const cueEnd = state.cues.length ? Math.max(...state.cues.map((c) => c.end)) : 0;
@@ -789,7 +955,8 @@ function progressPhase(phase, ratio = null, block = null, totalBlocks = null) {
 }
 function updateBusyButtons() {
   const busy = state.autoRunning || state.transcribing || state.translating;
-  els.btnAuto.disabled = busy || !(state.files.length || state.cues.length);
+  els.btnAuto.disabled = busy || state.completingFilm || !(state.files.length || state.cues.length);
+  if (els.btnAiEdit) els.btnAiEdit.disabled = busy || state.completingFilm || !state.cues.length;
   els.btnTranslate.disabled = busy || !state.cues.length || !translationTargets().length;
   $('btn-retranslate-all').disabled = busy || !state.cues.length || !translationTargets().length;
   $('btn-natural').disabled = busy || !state.cues.length;
@@ -1470,7 +1637,7 @@ async function runAuto(startIndex = 0) {
   openStep('step-export');
   setCurrentStep(4);
 }
-els.btnAuto.addEventListener('click', () => runAuto(0));
+els.btnAuto.addEventListener('click', () => completeFilm());
 
 // ---------- 匯入字幕 ----------
 els.importInput.addEventListener('change', async () => {
@@ -2070,54 +2237,103 @@ function drawBurnedSubtitle(ctx, canvas, cue, st) {
     y += lineHeight;
   }
 }
-async function exportBurnedVideo(part = null) {
-  if (state.exportingVideo || !state.currentFile || !state.cues.length) return;
+function drawTitleCard(ctx, canvas, title, subtitle) {
+  ctx.fillStyle = '#101012'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#00c2a8';
+  ctx.fillRect(canvas.width * 0.44, canvas.height * 0.36, canvas.width * 0.12, Math.max(3, canvas.height * 0.006));
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `800 ${Math.round(canvas.height * 0.062)}px "Noto Sans TC", "PingFang TC", sans-serif`;
+  const lines = wrapChineseText(title || '', []).split('\n').filter(Boolean);
+  lines.forEach((line, i) => ctx.fillText(line, canvas.width / 2, canvas.height * (0.46 + i * 0.09), canvas.width * 0.88));
+  if (subtitle) {
+    ctx.fillStyle = '#00c2a8';
+    ctx.font = `700 ${Math.round(canvas.height * 0.034)}px "Noto Sans TC", "PingFang TC", sans-serif`;
+    ctx.fillText(subtitle, canvas.width / 2, canvas.height * (0.46 + lines.length * 0.09 + 0.04), canvas.width * 0.88);
+  }
+}
+function drawAssetOverlay(ctx, canvas) {
+  const img = state.assets.image;
+  if (!img) return;
+  const w = canvas.width * (Number(els.assetSize?.value || 14) / 100);
+  const h = w * (img.naturalHeight / Math.max(1, img.naturalWidth));
+  const pos = els.assetPosition?.value || 'top-right';
+  const x = pos.endsWith('left') ? canvas.width * 0.04 : canvas.width * 0.96 - w;
+  const y = pos.startsWith('top') ? canvas.height * 0.04 : canvas.height * 0.9 - h;
+  ctx.drawImage(img, x, y, w, h);
+}
+async function exportBurnedVideo(part = null, aiPart = null) {
+  if (state.exportingVideo || !state.currentFile || !state.cues.length) return false;
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
     els.videoExportStatus.textContent = '此瀏覽器不支援匯出影片，換Chrome試試';
-    return;
+    return false;
   }
   convertAllTraditional();
   const st = subtitleStyle();
-  const cues = state.cues.map((c) => ({ ...c, text: toTraditional(c.text) }));
+  const planParts = state.aiEditPlan?.parts || [];
+  const io = introOutroFor(part?.index || 1, Math.max(1, planParts.length));
+  const useIntro = Boolean(aiPart && io.enabled);
   state.exportingVideo = true;
   state.cancelVideoExport = false;
   els.btnExportVideo.disabled = true;
   els.btnCancelVideo.disabled = false;
-  els.videoExportResult.innerHTML = '';
+  if (els.btnAiExport) els.btnAiExport.disabled = true;
   els.videoExportStatus.textContent = part ? `第${part.index}段準備中` : '準備中';
   const sourceUrl = URL.createObjectURL(state.currentFile);
   const video = document.createElement('video');
-  video.src = sourceUrl;
-  video.playsInline = true;
-  video.preload = 'auto';
-  let audioCtx = null;
+  video.playsInline = true; video.preload = 'auto';
+  let audioCtx = null; let music = null;
+  const loadVideo = (src) => new Promise((resolve, reject) => {
+    video.onloadedmetadata = resolve;
+    video.onerror = () => reject(new Error('影片讀取失敗'));
+    video.src = src; video.load();
+  });
+  const seekTo = (time) => new Promise((resolve) => {
+    const done = () => { video.removeEventListener('seeked', done); resolve(); };
+    video.addEventListener('seeked', done);
+    video.currentTime = time;
+    setTimeout(done, 3000);
+  });
   try {
-    await new Promise((resolve, reject) => {
-      video.onloadedmetadata = resolve;
-      video.onerror = () => reject(new Error('影片讀取失敗'));
-    });
+    await loadVideo(sourceUrl);
     const fullDuration = video.duration || timelineDuration();
-    const segStart = part ? Math.max(0, part.start) : 0;
-    const segEnd = part ? Math.min(fullDuration, part.end) : fullDuration;
-    const duration = Math.max(0.1, segEnd - segStart);
-    const maxWidth = 1920;
-    const ratio = Math.min(1, maxWidth / (video.videoWidth || 1280));
+    const segments = aiPart ? aiPart.keptSegments
+      : [{ start: part ? Math.max(0, part.start) : 0, end: part ? Math.min(fullDuration, part.end) : fullDuration }];
+    const mainDuration = segments.reduce((s, seg) => s + seg.end - seg.start, 0);
+    // 額外片段先量長度，匯出時接在主片後、片尾前
+    const clipDurations = [];
+    if (aiPart) {
+      for (const clip of state.assets.clips) {
+        const url = URL.createObjectURL(clip);
+        await loadVideo(url);
+        clipDurations.push({ clip, url, duration: video.duration || 0 });
+      }
+      await loadVideo(sourceUrl);
+    }
+    const introSec = useIntro ? io.introSeconds : 0;
+    const outroSec = useIntro ? io.outroSeconds : 0;
+    const duration = introSec + mainDuration + clipDurations.reduce((s, c) => s + c.duration, 0) + outroSec;
+    const ratio = Math.min(1, 1920 / (video.videoWidth || 1280));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(2, Math.round((video.videoWidth || 1280) * ratio / 2) * 2);
     canvas.height = Math.max(2, Math.round((video.videoHeight || 720) * ratio / 2) * 2);
     const ctx = canvas.getContext('2d');
     const stream = canvas.captureStream(30);
-    // 原音：WebAudio轉到錄製串流，不從喇叭播出
     try {
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const source = audioCtx.createMediaElementSource(video);
       const dest = audioCtx.createMediaStreamDestination();
-      source.connect(dest);
+      audioCtx.createMediaElementSource(video).connect(dest);
+      if (state.assets.musicUrl) {
+        music = new Audio(state.assets.musicUrl);
+        music.loop = true;
+        const gain = audioCtx.createGain();
+        gain.gain.value = Number(els.musicVolume?.value || 15) / 100;
+        audioCtx.createMediaElementSource(music).connect(gain).connect(dest);
+      }
       dest.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
       await audioCtx.resume();
-    } catch { /* 無音軌或不支援時只錄畫面 */ }
-    const mime = pickRecorderMime(RECORDER_MIME_CANDIDATES,
-      (m) => window.MediaRecorder.isTypeSupported(m));
+    } catch { /* 無音軌時只錄畫面 */ }
+    const mime = pickRecorderMime(RECORDER_MIME_CANDIDATES, (m) => window.MediaRecorder.isTypeSupported(m));
     const recorder = new MediaRecorder(stream, {
       ...(mime ? { mimeType: mime } : {}),
       videoBitsPerSecond: Math.min(12000000, Math.max(2500000, canvas.width * canvas.height * 6)),
@@ -2127,65 +2343,98 @@ async function exportBurnedVideo(part = null) {
     recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
     const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
     const startedAt = Date.now();
-    let raf = 0;
-    const draw = () => {
-      ctx.fillStyle = '#000';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      // 防閃爍顯示選句，只影響燒錄畫面，不改SRT
-      drawBurnedSubtitle(ctx, canvas, displayCueAt(cues, video.currentTime), st);
-      const elapsed = Math.min(duration, Math.max(0, video.currentTime - segStart));
-      const pct = Math.min(100, Math.round(elapsed / duration * 100));
-      const eta = Math.max(0, Math.round(duration - elapsed));
-      els.videoExportStatus.textContent = `${part ? `第${part.index}段` : ''}匯出中 ${pct}% ${formatEta(eta)}，即時錄製`;
-      if (!video.ended && video.currentTime < segEnd && !state.cancelVideoExport) raf = requestAnimationFrame(draw);
+    // 階段：片頭、主片保留段（跳過停頓）、額外片段、片尾
+    const phases = [];
+    if (introSec) phases.push({ kind: 'intro', duration: introSec });
+    segments.forEach((seg) => phases.push({ kind: 'main', ...seg, duration: seg.end - seg.start }));
+    clipDurations.forEach((c) => phases.push({ kind: 'clip', ...c }));
+    if (outroSec) phases.push({ kind: 'outro', duration: outroSec });
+    let phaseIndex = 0; let phaseStartedAt = Date.now(); let editedBeforeMain = 0;
+    let raf = 0; let switching = false;
+    const editedMainTime = () => {
+      let t = 0;
+      for (const seg of segments) {
+        if (video.currentTime >= seg.end) t += seg.end - seg.start;
+        else if (video.currentTime > seg.start) { t += video.currentTime - seg.start; break; }
+        else break;
+      }
+      return t;
     };
-    if (segStart > 0) {
-      await new Promise((resolve) => {
-        const done = () => { video.removeEventListener('seeked', done); resolve(); };
-        video.addEventListener('seeked', done);
-        video.currentTime = segStart;
-        setTimeout(done, 3000);
-      });
-    }
+    const draw = () => {
+      const phase = phases[phaseIndex];
+      if (phase?.kind === 'intro') drawTitleCard(ctx, canvas, io.title, io.subtitle);
+      else if (phase?.kind === 'outro') drawTitleCard(ctx, canvas, io.outro, '');
+      else {
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        if (phase?.kind === 'main') {
+          const cue = aiPart
+            ? displayCueAt(aiPart.cues, editedMainTime())
+            : displayCueAt(state.cues, video.currentTime);
+          drawBurnedSubtitle(ctx, canvas, cue, st);
+        }
+        drawAssetOverlay(ctx, canvas);
+      }
+      const elapsed = Math.min(duration, (Date.now() - startedAt) / 1000);
+      const pct = Math.min(100, Math.round(elapsed / Math.max(0.1, duration) * 100));
+      els.videoExportStatus.textContent = `${part ? `第${part.index}段` : ''}匯出中 ${pct}% ${formatEta(Math.max(0, duration - elapsed))}，即時錄製`;
+      if (phaseIndex < phases.length && !state.cancelVideoExport) raf = requestAnimationFrame(draw);
+    };
+    const advance = async () => {
+      phaseIndex++; phaseStartedAt = Date.now(); switching = true;
+      const phase = phases[phaseIndex];
+      try {
+        if (!phase || phase.kind === 'outro') video.pause();
+        else if (phase.kind === 'main') { await seekTo(phase.start); await video.play(); }
+        else if (phase.kind === 'clip') { await loadVideo(phase.url); await seekTo(0); await video.play(); }
+      } catch { /* 切段失敗就繼續錄 */ }
+      switching = false;
+    };
     recorder.start(1000);
-    await video.play();
+    if (music) music.play().catch(() => {});
+    if (phases[0]?.kind === 'main') { await seekTo(phases[0].start); await video.play(); }
     draw();
     await new Promise((resolve) => {
       const check = setInterval(() => {
-        if (video.ended || video.currentTime >= segEnd || state.cancelVideoExport) { clearInterval(check); resolve(); }
-      }, 250);
+        if (state.cancelVideoExport || phaseIndex >= phases.length) { clearInterval(check); resolve(); return; }
+        if (switching) return;
+        const phase = phases[phaseIndex];
+        const phaseElapsed = (Date.now() - phaseStartedAt) / 1000;
+        const done = phase.kind === 'intro' || phase.kind === 'outro'
+          ? phaseElapsed >= phase.duration
+          : video.ended || video.currentTime >= phase.end - 0.05;
+        if (done) advance();
+      }, 120);
     });
     cancelAnimationFrame(raf);
-    video.pause();
+    video.pause(); if (music) music.pause();
     if (recorder.state !== 'inactive') recorder.stop();
     await stopped;
-    if (state.cancelVideoExport) {
-      els.videoExportStatus.textContent = '已取消';
-      return;
-    }
+    clipDurations.forEach((c) => URL.revokeObjectURL(c.url));
+    if (state.cancelVideoExport) { els.videoExportStatus.textContent = '已取消'; return false; }
     const type = recorder.mimeType || mime || 'video/webm';
     const ext = type.includes('mp4') ? 'mp4' : 'webm';
     const blob = new Blob(chunks, { type });
     const url = URL.createObjectURL(blob);
-    const filename = part ? `${baseName()}-第${part.index}段-字幕版.${ext}` : `${baseName()}-字幕版.${ext}`;
+    const filename = aiPart ? `${baseName()}-AI剪片第${part.index}段.${ext}`
+      : part ? `${baseName()}-第${part.index}段-字幕版.${ext}` : `${baseName()}-字幕版.${ext}`;
     const preview = document.createElement('video');
-    preview.controls = true;
-    preview.playsInline = true;
-    preview.src = url;
+    preview.controls = true; preview.playsInline = true; preview.src = url;
     const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
+    link.href = url; link.download = filename;
     link.textContent = `下載${filename}（${(blob.size / 1024 / 1024).toFixed(1)}MB）`;
     els.videoExportResult.append(preview, link);
     link.click();
     els.videoExportStatus.textContent = `完成，${Math.round((Date.now() - startedAt) / 1000)}秒`;
+    return true;
   } catch (err) {
     els.videoExportStatus.textContent = `匯出失敗，${err.message || err}`;
+    return false;
   } finally {
     state.exportingVideo = false;
     els.btnCancelVideo.disabled = true;
     els.btnExportVideo.disabled = !(state.cues.length && state.currentFile);
+    if (els.btnAiExport) els.btnAiExport.disabled = !state.currentFile;
     renderParts();
     URL.revokeObjectURL(sourceUrl);
     if (audioCtx) audioCtx.close().catch(() => {});

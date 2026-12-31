@@ -2669,3 +2669,109 @@ applyExportMode();
 renderAll();
 applyOverlayStyle();
 drawWaveform();
+
+// ---------- 三步驟精靈 ----------
+const wizardEls = {
+  root: $('wizard'), toggle: $('btn-toggle-editor'), finish: $('wizard-finish'),
+  videoStatus: $('wizard-video-status'), subStatus: $('wizard-sub-status'),
+  cutHint: $('wizard-cut-hint'), progressText: $('wizard-progress-text'),
+  progressBar: $('wizard-progress-bar'), result: $('wizard-result'),
+  preview: $('wizard-preview'), empty: $('wizard-empty'),
+  modeTogether: $('wizard-mode-together'), modeSeparate: $('wizard-mode-separate'),
+};
+const previewWrap = document.querySelector('.preview-wrap');
+const previewStage = document.querySelector('.preview-stage');
+function placePreview() {
+  if (!previewWrap) return;
+  if (document.body.classList.contains('wizard-mode')) {
+    if (state.currentFile) { wizardEls.empty?.remove(); wizardEls.preview?.appendChild(previewWrap); }
+  } else if (previewStage && previewWrap.parentElement !== previewStage) {
+    previewStage.appendChild(previewWrap);
+  }
+}
+wizardEls.toggle?.addEventListener('click', () => {
+  const toEditor = document.body.classList.contains('wizard-mode');
+  document.body.classList.toggle('wizard-mode', !toEditor);
+  wizardEls.toggle.textContent = toEditor ? '回到步驟' : '編輯';
+  placePreview();
+  if (toEditor) drawWaveform();
+  window.scrollTo({ top: 0 });
+});
+function wizardHasSubs() {
+  return ['zh', 'en', 'th'].some((l) => state.alignedTracks[l]?.cues?.length) || state.cues.length > 0;
+}
+function syncWizard() {
+  if (!wizardEls.root) return;
+  const hasVideo = !!state.currentFile;
+  const hasSubs = wizardHasSubs();
+  const busy = state.autoRunning || state.transcribing || state.exportingVideo || state.completingFilm;
+  $('wizard-step-1')?.classList.toggle('is-done', hasVideo);
+  $('wizard-step-2')?.classList.toggle('is-done', hasSubs);
+  $('wizard-step-1')?.classList.toggle('is-current', !hasVideo);
+  $('wizard-step-2')?.classList.toggle('is-current', hasVideo && !hasSubs);
+  $('wizard-step-3')?.classList.toggle('is-current', hasVideo && hasSubs);
+  wizardEls.videoStatus.textContent = hasVideo
+    ? `${state.currentFile.name}${state.duration ? `，${formatClock(state.duration)}` : ''}`
+    : '還沒放影片';
+  for (const lang of ['zh', 'en', 'th']) {
+    const li = $(`wizard-lang-${lang}`);
+    const track = state.alignedTracks[lang];
+    const fromCues = lang === 'zh' && state.cues.length;
+    const has = !!(track?.cues?.length || fromCues);
+    li?.classList.toggle('has', has);
+    const em = li?.querySelector('em');
+    if (em) em.textContent = has ? `已放，${track?.cues?.length || state.cues.length}句` : '未放';
+  }
+  wizardEls.subStatus.textContent = hasSubs ? '字幕放好了，切點自動對照' : '沒有字幕也可以，AI會自己產生';
+  const cut = typeof detectAlignedCut === 'function' ? detectAlignedCut() : null;
+  wizardEls.cutHint.textContent = cut != null
+    ? `切點 ${formatClock(cut)}，中英泰照這個切，下集從00:00開始`
+    : '切點自動找，教學邏輯優先';
+  const progress = els.progressText?.textContent?.trim();
+  const report = els.alignedReport?.textContent?.trim();
+  wizardEls.progressText.textContent = busy
+    ? (progress || '處理中')
+    : (report || (hasVideo ? '可以按完成上下集了' : '先放影片'));
+  wizardEls.progressBar.style.width = els.progressBar?.style.width || (hasVideo && hasSubs ? '66%' : hasVideo ? '33%' : '0');
+  wizardEls.finish.disabled = busy || !hasVideo;
+  wizardEls.finish.textContent = busy ? '處理中' : '完成上下集';
+  const separate = state.exportMode === 'separate';
+  wizardEls.modeTogether?.setAttribute('aria-pressed', String(!separate));
+  wizardEls.modeSeparate?.setAttribute('aria-pressed', String(separate));
+  placePreview();
+}
+wizardEls.modeTogether?.addEventListener('click', () => { els.btnModeTogether?.click(); syncWizard(); });
+wizardEls.modeSeparate?.addEventListener('click', () => { els.btnModeSeparate?.click(); syncWizard(); });
+wizardEls.finish?.addEventListener('click', () => {
+  wizardEls.result.textContent = '';
+  if (wizardHasSubs() && els.btnAlignedSplit && !els.btnAlignedSplit.disabled) els.btnAlignedSplit.click();
+  else els.btnAuto?.click();
+  syncWizard();
+});
+// 拖放：影片與字幕一起拖進來自動分
+for (const eventName of ['dragenter', 'dragover']) {
+  wizardEls.root?.addEventListener(eventName, (e) => { e.preventDefault(); wizardEls.root.classList.add('dragging'); });
+}
+for (const eventName of ['dragleave', 'drop']) {
+  wizardEls.root?.addEventListener(eventName, (e) => { e.preventDefault(); wizardEls.root.classList.remove('dragging'); });
+}
+wizardEls.root?.addEventListener('drop', (e) => {
+  const files = [...(e.dataTransfer?.files || [])];
+  const media = files.filter((f) => /^(video|audio)\//.test(f.type) || /\.(mp4|mov|webm|mkv|mp3|wav|m4a)$/i.test(f.name));
+  const subs = files.filter((f) => /\.srt$/i.test(f.name));
+  const assign = (input, list) => {
+    if (!input || !list.length) return;
+    const dt = new DataTransfer();
+    list.forEach((f) => dt.items.add(f));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  assign(els.fileInput, media);
+  assign(els.alignedInput, subs);
+  setTimeout(syncWizard, 300);
+});
+els.fileInput?.addEventListener('change', () => setTimeout(syncWizard, 100));
+els.alignedInput?.addEventListener('change', () => setTimeout(syncWizard, 300));
+els.video?.addEventListener('loadedmetadata', syncWizard);
+setInterval(syncWizard, 700);
+syncWizard();

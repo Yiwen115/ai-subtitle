@@ -1000,5 +1000,17 @@ check('對照分段同一切點切上集影片與下集影片，尊重一起分�
   assert.ok(app.includes('cues: tracks.zh || state.cues'), '一起模式燒中文基準字幕');
 });
 
+check('三步驟精靈第一眼與編輯隱藏', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  for (const t of ['放影片','放字幕','完成上下集','選中英泰字幕','btn-toggle-editor','wizard-finish']) assert.ok(html.includes(t), t);
+  assert.ok(html.includes('class="wizard-mode"') || html.includes('wizard-mode'));
+  assert.ok(css.includes('body.wizard-mode .editor'));
+  assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
+  const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
+  assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
+});
+
 await Promise.all(pendingChecks);
 console.log(`\n全部${passed}項測試通過`);

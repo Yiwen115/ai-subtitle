@@ -6,13 +6,13 @@
 <title>AI字幕</title>
 <link rel="stylesheet" href="styles.css">
 </head>
-<body data-tab="proof">
+<body data-tab="proof" class="wizard-mode">
 <header class="topbar">
   <div class="brand"><svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 15h6M7 11h10"/></svg><h1>AI字幕</h1></div>
   <p id="progress-text" class="progress-text" role="status"></p>
   <div class="top-actions">
     <button id="btn-auto" class="primary" disabled>完成一部片</button>
-    <a class="tool-btn" href="#step-export" data-step-link="4" data-goto-tab="export">匯出</a>
+    <button id="btn-toggle-editor" type="button">編輯</button>
   </div>
   <nav class="steps" aria-label="步驟"><ol>
     <li><a href="#step-upload" data-step-link="1" data-goto-tab="material" aria-current="step">素材</a></li>
@@ -22,6 +22,54 @@
   </ol></nav>
   <div class="progress-track" aria-hidden="true"><div id="progress-bar"></div></div>
 </header>
+
+<section class="wizard" id="wizard" aria-label="三步驟完成上下集">
+  <div class="wizard-head">
+    <h2>影片切上下集<br>字幕自動對照</h2>
+    <p>放影片、放字幕，按一次完成</p>
+  </div>
+  <ol class="wizard-steps">
+    <li class="wizard-card" id="wizard-step-1">
+      <div class="wizard-num">1</div>
+      <h3>放影片</h3>
+      <p class="wizard-hint">拖進來，或點下面選</p>
+      <div class="wizard-preview" id="wizard-preview">
+        <div class="wizard-empty" id="wizard-empty">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 5 2.5-5 2.5z"/></svg>
+          <span>影片會出現在這裡</span>
+        </div>
+      </div>
+      <p class="wizard-status" id="wizard-video-status" role="status">還沒放影片</p>
+      <label class="wizard-primary" for="file-input">選影片</label>
+    </li>
+    <li class="wizard-card" id="wizard-step-2">
+      <div class="wizard-num">2</div>
+      <h3>放字幕</h3>
+      <p class="wizard-hint">中文、英文、泰文一次全選，自動分語言</p>
+      <ul class="wizard-langs">
+        <li id="wizard-lang-zh"><span>中文</span><em>未放</em></li>
+        <li id="wizard-lang-en"><span>英文</span><em>未放</em></li>
+        <li id="wizard-lang-th"><span>泰文</span><em>未放</em></li>
+      </ul>
+      <p class="wizard-status" id="wizard-sub-status" role="status">沒有字幕也可以，AI會自己產生</p>
+      <label class="wizard-primary" for="aligned-input">選中英泰字幕</label>
+    </li>
+    <li class="wizard-card" id="wizard-step-3">
+      <div class="wizard-num">3</div>
+      <h3>完成上下集</h3>
+      <p class="wizard-hint" id="wizard-cut-hint">切點自動找，教學邏輯優先</p>
+      <div class="wizard-mode" role="group" aria-label="字幕模式">
+        <button type="button" id="wizard-mode-together" aria-pressed="true">字幕燒進影片</button>
+        <button type="button" id="wizard-mode-separate" aria-pressed="false">影片字幕分開</button>
+      </div>
+      <div class="wizard-progress" aria-hidden="true"><div id="wizard-progress-bar"></div></div>
+      <p class="wizard-status" id="wizard-progress-text" role="status">先放影片</p>
+      <button type="button" class="wizard-primary" id="wizard-finish" disabled>完成上下集</button>
+      <div class="wizard-result" id="wizard-result" aria-live="polite"></div>
+    </li>
+  </ol>
+  <p class="wizard-foot">要改字幕、片頭片尾、素材，點右上「編輯」</p>
+</section>
 
 <main class="editor">
   <section class="panel panel-center" aria-label="預覽">

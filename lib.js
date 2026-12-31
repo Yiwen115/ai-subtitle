@@ -1938,11 +1938,13 @@ function partCandidateList(input, cues) {
     .sort((a, b) => a.start - b.start);
   sorted.forEach((cue, i) => {
     const sentenceEnd = /[。！？!?…]$/.test(String(cue.text || '').trim());
-    add(cue.end, sentenceEnd ? 3 : 1, 'sentence-end');
     const next = sorted[i + 1];
+    // 下一句換主題（那、另外、接下來、第二…）是上下集最自然的切點，加分高於一般句尾
+    const topicStart = next && /^(那|另外|接下來|再來|首先|第二|第三|最後|好|所以接下來|我們再|換)|^.{1,10}(這一艘|這艘船|這一台|這一個主題)/.test(String(next.text || '').trim());
+    add(cue.end, (sentenceEnd ? 3 : 1) + (topicStart ? 18 : 0), topicStart ? 'topic-gap' : 'sentence-end');
     if (next && next.start > cue.end) {
       const gap = next.start - cue.end;
-      add((cue.end + next.start) / 2, 2 + Math.min(4, gap), 'cue-gap', gap);
+      add((cue.end + next.start) / 2, 2 + Math.min(4, gap) + (topicStart ? 18 : 0), topicStart ? 'topic-gap' : 'cue-gap', gap);
     }
   });
   return list;

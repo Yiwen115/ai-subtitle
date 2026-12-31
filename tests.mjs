@@ -1,5 +1,6 @@
 // 核心邏輯測試：node tests.mjs
 import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
 import {
   cleanCueText, basicSimplifiedToTraditional, cuesToSrt, cuesToVtt, parseSrt, parseTxtTranscript,
   normalizeCues, dedupeCues, fillerPreview, cleanFillersFromText,
@@ -819,6 +820,36 @@ check('辨識小段不跨自然段，合併時間全域', () => {
   assert.equal(blocks.at(-1).end, 1200);
 });
 
+
+check('分段切點優先字幕主題空檔，不只看靜音', () => {
+  const cues = [
+    { id: '1', start: 350, end: 368, text: '博卡喇號的故事講完了' },
+    { id: '2', start: 370, end: 390, text: '這一段還在同一主題' },
+    { id: '3', start: 390, end: 402, text: '這類似一個這樣的一個事件' },
+    { id: '4', start: 403, end: 420, text: '廣丙艦這一艘船也是很有歷史' },
+    { id: '5', start: 420, end: 440, text: '另外再講下一艘' },
+  ];
+  // 平均目標369.5附近有一般句尾，但403換主題更適合上下集
+  const parts = planNaturalParts(739, { cues });
+  assert.equal(parts.length, 2);
+  assert.ok(parts[0].end >= 402 && parts[0].end <= 403, `應切在主題交界，實際${parts[0].end}`);
+  const second = cuesForPart(cues, parts[1]);
+  assert.equal(second[0].text, '廣丙艦這一艘船也是很有歷史');
+  assert.ok(second[0].start < 1, '第二段字幕時間歸零');
+});
+
+check('影片預覽不消失回歸檢查', () => {
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(css.includes('aspect-ratio:16/9'), '預覽要有固定高度，metadata未載入也不能塌掉');
+  assert.ok(html.includes('preload="metadata"'));
+  assert.ok(app.includes('file.size > 50 * 1024 * 1024'), '大檔選完不能整支解碼爆記憶體');
+  assert.ok(app.indexOf('const importedCues') < app.indexOf("state.importedName = ''") || !app.includes("state.importedName = '';\n  const result"),
+    '先匯入SRT再選影片不能清掉字幕');
+  assert.ok(app.includes('第${part.index}段影片+字幕'), '每段要有影片+字幕一起匯出主按鈕');
+  assert.ok(app.includes('選影片才能一起匯出影片'), '沒影片時要短句提示');
+});
 
 await Promise.all(pendingChecks);
 console.log(`\n全部${passed}項測試通過`);

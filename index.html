@@ -93,7 +93,7 @@
     <div class="panel-head">預覽<span id="current-cue-label" class="note head-note"></span></div>
     <div class="preview-stage">
       <div class="preview-wrap">
-        <video id="video" controls playsinline></video>
+        <video id="video" controls playsinline preload="metadata"></video>
         <div id="subtitle-overlay" aria-live="off"></div>
       </div>
     </div>
@@ -166,6 +166,7 @@
           <button id="btn-export-th-srt" class="big" disabled>中泰SRT</button>
         </div>
         <div id="export-list" class="button-row"></div>
+        <div class="panel-head inner">分段匯出（影片+字幕）</div>
         <div id="part-export-list" class="part-export-list" aria-label="分段匯出"></div>
         <p id="export-note" class="note"></p>
         <div class="burn-box">

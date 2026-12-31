@@ -366,8 +366,8 @@ function selectFile(file, index = state.files.indexOf(file)) {
   const sameFile = state.currentFile === file && state.currentIndex === index;
   state.currentFile = file;
   state.currentIndex = index;
-  state.importedName = '';
   const result = currentResult();
+  // 先匯入SRT再選影片：字幕要留著，不能先清掉importedName再判斷
   const importedCues = !sameFile && state.importedName && state.cues.length && !(result && result.cues.length)
     ? {
       cues: state.cues, originalCues: state.originalCues, preTrimCues: state.preTrimCues,
@@ -393,6 +393,7 @@ function selectFile(file, index = state.files.indexOf(file)) {
     if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
     state.objectUrl = URL.createObjectURL(file);
     els.video.src = state.objectUrl;
+    els.video.load();
   }
   const busy = state.autoRunning || state.transcribing;
   els.btnAuto.disabled = busy || !(state.files.length || state.cues.length);
@@ -423,13 +424,15 @@ function selectFile(file, index = state.files.indexOf(file)) {
   els.fileInfo.textContent = restored ? `${file.name}，${state.cues.length}句` : file.name;
   renderFileQueue();
   renderAll();
+  // 手機版預覽在素材上方，選完捲回預覽，不然看起來像影片不見了
+  document.querySelector('.panel-center')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   ensureWaveform(file);
   if (restored && state.cues.length && !state.autoRunning) openWorkSteps();
   else if (!state.autoRunning) setCurrentStep(1);
 }
 els.video.addEventListener('loadedmetadata', () => {
   state.duration = els.video.duration || 0;
-  if (state.duration > 600 && !state.parts.length) updateParts(state.duration, state.silences);
+  if (state.duration && !state.transcribing) updateParts(Math.max(state.duration, cueEndSeconds()), state.silences);
   drawWaveform();
   if (state.currentFile && state.duration) {
     els.fileInfo.textContent += `，${formatClock(state.duration)}`;
@@ -464,6 +467,9 @@ function updateParts(duration = state.duration, silences = state.silences) {
   drawWaveform();
   return state.parts;
 }
+function cueEndSeconds() {
+  return state.cues.length ? Math.max(...state.cues.map((c) => c.end)) : 0;
+}
 function currentParts() {
   if (state.parts.length) return state.parts;
   const total = timelineDuration();
@@ -488,16 +494,22 @@ function renderParts() {
   }
   if (els.partExportList) {
     els.partExportList.innerHTML = '';
-    if (parts.length > 1 && state.cues.length) {
+    if (parts.length > 1) {
       parts.forEach((part) => {
         const row = document.createElement('div');
         row.className = 'part-export-row';
         const label = document.createElement('span');
-        label.textContent = `第${part.index}段`;
+        label.textContent = `第${part.index}段 ${formatClock(part.start)}-${formatClock(part.end)}`;
         row.appendChild(label);
+        const together = document.createElement('button');
+        together.className = 'primary';
+        together.textContent = `第${part.index}段影片+字幕`;
+        together.disabled = !cuesForPart(state.cues, part).length || state.exportingVideo;
+        together.addEventListener('click', () => exportPartTogether(part));
+        row.appendChild(together);
         const srt = document.createElement('button');
         srt.className = 'small';
-        srt.textContent = 'SRT';
+        srt.textContent = '只要SRT';
         srt.disabled = !cuesForPart(state.cues, part).length;
         srt.addEventListener('click', () => downloadPartSrt(part));
         row.appendChild(srt);
@@ -511,7 +523,7 @@ function renderParts() {
         }
         const videoBtn = document.createElement('button');
         videoBtn.className = 'small';
-        videoBtn.textContent = '影片';
+        videoBtn.textContent = '只要影片';
         videoBtn.disabled = !state.currentFile || state.exportingVideo;
         videoBtn.addEventListener('click', () => exportBurnedVideo(part));
         row.appendChild(videoBtn);
@@ -525,6 +537,22 @@ function downloadPartSrt(part, lang = null) {
   const file = partSrtDownload(state.cues, state.currentFile?.name || state.importedName || '字幕', part, lang);
   download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename);
   els.exportNote.textContent = `已下載第${part.index}段，${cuesForPart(state.cues, part).length}句${exportWarning(lang)}`;
+}
+
+async function exportPartTogether(part) {
+  if (!cuesForPart(state.cues, part).length) {
+    els.exportNote.textContent = '先產生或匯入字幕';
+    return;
+  }
+  downloadPartSrt(part);
+  if (!state.currentFile) {
+    els.exportNote.textContent = `第${part.index}段SRT已下載，選影片才能一起匯出影片`;
+    els.videoExportStatus.textContent = '選影片後再按一次，就會一起匯出影片+字幕';
+    document.querySelector('.panel-left')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  els.exportNote.textContent = `第${part.index}段SRT已下載，影片匯出中`;
+  await exportBurnedVideo(part);
 }
 
 // ---------- 波形時間軸：拖字幕塊改時間、防重疊 ----------
@@ -547,6 +575,8 @@ function waveView() {
 }
 async function ensureWaveform(file) {
   if (!file || state.peaksFor === file) { drawWaveform(); return; }
+  // 大檔選完就整支解碼會吃爆手機記憶體、預覽變黑或消失，波形先跳過，辨識時才解碼
+  if (file.size > 50 * 1024 * 1024) { drawWaveform(); return; }
   if (state.wavePromise && state.peaksFor === file) return state.wavePromise;
   state.peaksFor = file;
   state.wavePromise = (async () => {
@@ -1450,6 +1480,8 @@ els.importInput.addEventListener('change', async () => {
   setProgress(`已匯入${state.cues.length}句`, 1);
   els.fileInfo.textContent = `${file.name}，${state.cues.length}句`;
   syncCurrentResult(state.cues.length ? '完成' : undefined);
+  // 匯入字幕只更新字幕與分段，不動影片預覽
+  if (!state.transcribing) updateParts(Math.max(state.duration || 0, cueEndSeconds()), state.silences);
   renderAll(); renderFileQueue(); updateBusyButtons(); autosave();
   if (state.cues.length) openWorkSteps();
 });
@@ -1498,8 +1530,9 @@ function renderCues() {
         <textarea rows="2" data-lang="${lang}" placeholder="${TRANSLATION_LANGUAGES[lang].label}">${value}</textarea>
       </div>`;
     }).join('');
+    const cps = (cue.text || '').replace(/\s/g, '').length / Math.max(0.1, cue.end - cue.start);
     row.innerHTML = `
-      <div class="cue-index">${i + 1}</div>
+      <div class="cue-index">${i + 1}<span class="cue-cps${cps > 20 ? ' warn' : ''}">${cps.toFixed(0)}字/秒</span></div>
       <div class="cue-times">
         <input aria-label="開始" value="${formatClock(cue.start, true)}">
         <input aria-label="結束" value="${formatClock(cue.end, true)}">
@@ -1577,6 +1610,10 @@ function renderCues() {
         state.pendingCorrection = null;
         renderCues(); autosave();
       });
+    });
+    row.addEventListener('click', (event) => {
+      if (event.target.closest('button,input,textarea,select,a')) return;
+      if (els.video.src) { els.video.currentTime = cue.start; els.video.play().catch(() => {}); }
     });
     els.cueList.appendChild(row);
     const next = state.cues[i + 1];
@@ -1665,6 +1702,12 @@ function updateOverlay() {
   document.querySelectorAll('.cue-row').forEach((row) => {
     row.classList.toggle('current', Boolean(cue && row.dataset.cueId === cue.id));
   });
+  if (cue && state.lastCurrentCueId !== cue.id) {
+    state.lastCurrentCueId = cue.id;
+    if (!els.video.paused) {
+      document.querySelector(`[data-cue-id="${cue.id}"]`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }
 }
 els.video.addEventListener('timeupdate', () => {
   updateOverlay();

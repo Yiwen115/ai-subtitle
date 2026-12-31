@@ -2230,6 +2230,64 @@ export function ruleBasedIntroOutro(cues, fileName = '', partIndex = 1, partCoun
   return normalizeIntroOutro({ enabled: true, title, subtitle, outro, introSeconds: 3, outroSeconds: 3 });
 }
 
+// ---------- 品牌套件與AI片頭片尾（概念參考HyperFrames/html-video/Vedit的brand kit與字卡，只借概念未複製程式碼） ----------
+export const BRAND_KIT = { name: 'AI字幕', accent: '#ffd21f', ink: '#111111', paper: '#ffffff' };
+export function normalizeBrandKit(input = {}) {
+  const hex = (v, d) => /^#[0-9a-f]{6}$/i.test(String(v || '')) ? String(v).toLowerCase() : d;
+  return { name: cleanCueText(input.name || BRAND_KIT.name).slice(0, 20) || BRAND_KIT.name,
+    accent: hex(input.accent, BRAND_KIT.accent), ink: hex(input.ink, BRAND_KIT.ink), paper: hex(input.paper, BRAND_KIT.paper) };
+}
+// 生圖提示只描述畫面、不把中文標題丟給模型畫字，避免AI亂字，標題由字卡疊上去
+export function introImagePrompt(title = '', subtitle = '') {
+  const topic = cleanCueText(`${title} ${subtitle}`).slice(0, 60);
+  return `Clean educational video title background about ${topic || 'learning'}, wide 16:9 composition, `
+    + 'black white and subtitle-yellow (#ffd21f) palette, simple editorial shapes, soft light, '
+    + 'large empty negative space in the center for a title, no text, no letters, no words, no logo, no watermark';
+}
+// 字卡動畫是時間的純函數，可逐格seek、匯出每一格都一致，不閃爍
+export function titleCardFrame(progress = 1) {
+  const p = Math.min(1, Math.max(0, Number(progress) || 0));
+  const ease = (x) => { const t = Math.min(1, Math.max(0, x)); return 1 - (1 - t) * (1 - t); };
+  return { barRatio: ease(p / 0.35), highlightRatio: ease((p - 0.15) / 0.55),
+    titleAlpha: ease(p / 0.3), subAlpha: ease((p - 0.45) / 0.4), imageScale: 1.06 - 0.06 * ease(p) };
+}
+export function thumbnailTitle(cues, fileName = '') {
+  const io = ruleBasedIntroOutro(cues, fileName);
+  const clean = io.title.replace(/\s+/g, '');
+  return clean.length > 14 ? clean.slice(0, 14) : (clean || '教學影片');
+}
+// 摘要只抽逐字稿原句與章節名，不編造新事實
+export function summarizeCues(cues, chapters = []) {
+  const list = (cues || []).filter((c) => c?.text?.trim() && !isFillerOnlyCue(c));
+  if (!list.length) return { title: '', points: [], text: '' };
+  const title = thumbnailTitle(list);
+  const picks = [];
+  const thirds = [0, Math.floor(list.length / 3), Math.floor(list.length * 2 / 3)];
+  for (const from of thirds) {
+    const seg = list.slice(from, from + Math.ceil(list.length / 3) || undefined);
+    const best = seg.filter((c) => cleanCueText(c.text).length >= 8)
+      .sort((a, b) => cleanCueText(b.text).length - cleanCueText(a.text).length)[0] || seg[0];
+    if (best && !picks.includes(best)) picks.push(best);
+  }
+  const points = picks.map((c) => cleanCueText(c.text));
+  const chapterLine = (chapters || []).map((c) => cleanCueText(c.title)).filter(Boolean).slice(0, 6);
+  const text = [title, ...points, ...(chapterLine.length ? [`章節，${chapterLine.join('、')}`] : [])].join('\n');
+  return { title, points, chapters: chapterLine, text };
+}
+// 逐字稿視圖：依長停頓分段，點段落可跳播
+export function transcriptParagraphs(cues) {
+  const paras = []; let cur = null;
+  for (const cue of cues || []) {
+    if (!cue?.text?.trim()) continue;
+    if (!cur || cue.start - cur.end > 2.5 || cur.cues.length >= 6) {
+      cur = { start: cue.start, end: cue.end, cues: [] }; paras.push(cur);
+    }
+    cur.cues.push(cue); cur.end = cue.end;
+  }
+  return paras.map((p) => ({ start: p.start, end: p.end,
+    text: p.cues.map((c) => cleanCueText(c.text)).join('，') }));
+}
+
 // ---------- 匯出模式：一起燒字幕／分開乾淨影片+SRT ----------
 export function normalizeExportMode(mode) {
   return mode === 'separate' || mode === '分開' || mode === '分開模式' ? 'separate' : 'together';

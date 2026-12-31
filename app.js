@@ -13,9 +13,10 @@ import {
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, EXPORT_VIDEO_SPEC, formatEta, wrapChineseText,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
+  normalizeBrandKit, introImagePrompt, titleCardFrame, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply,
-} from './lib.js?v=20261231-1448';
+} from './lib.js?v=20261231-1505';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -46,6 +47,8 @@ const els = {
   introEnabled: $('intro-enabled'), introTitle: $('intro-title'), introSubtitle: $('intro-subtitle'),
   outroText: $('outro-text'), btnAiIntro: $('btn-ai-intro'), btnPreviewIntro: $('btn-preview-intro'),
   introStatus: $('intro-status'), introOverlay: $('intro-overlay'), assetOverlay: $('asset-overlay'),
+  brandName: $('brand-name'), btnThumbnail: $('btn-thumbnail'), btnSummary: $('btn-summary'), summaryBox: $('summary-box'),
+  btnTranscriptView: $('btn-transcript-view'),
   assetImage: $('asset-image-input'), assetPosition: $('asset-position'), assetSize: $('asset-size'),
   assetMusic: $('asset-music-input'), musicVolume: $('music-volume'),
   assetClip: $('asset-clip-input'), assetList: $('asset-list'),
@@ -67,6 +70,7 @@ const state = {
   pendingCorrection: null, exportingVideo: false, cancelVideoExport: false, lastOverlayText: null,
   parts: [], blocks: [], silences: [], aiEditPlan: null, completingFilm: false, alignedTracks: {},
   assets: { image: null, imageName: '', musicFile: null, musicUrl: null, clips: [] },
+  introImage: null, introImageSource: '', transcriptView: false,
   exportMode: (() => { try { return normalizeExportMode(localStorage.getItem('ai-subtitle:export-mode')); } catch { return 'together'; } })(),
 };
 
@@ -784,6 +788,7 @@ els.btnAlignedSplit?.addEventListener('click', async () => {
 });
 
 // ---------- AI剪片：計畫、片頭片尾、素材 ----------
+function brandKit() { return normalizeBrandKit({ name: els.brandName?.value }); }
 function introOutroFor(partIndex = 1, partCount = 1) {
   const fallback = ruleBasedIntroOutro(state.cues, state.currentFile?.name || state.importedName, partIndex, partCount);
   return normalizeIntroOutro({
@@ -838,9 +843,9 @@ async function exportAiEditAll() {
 els.btnAiExport?.addEventListener('click', exportAiEditAll);
 
 els.btnAiIntro?.addEventListener('click', async () => {
-  els.introStatus.textContent = '產生中';
+  els.introStatus.textContent = '產生中，先想標題再試AI生圖';
+  els.btnAiIntro.disabled = true;
   let generated = null;
-  // 雲端Worker若有/generate就用，沒有就規則萃取，不編造事實
   try {
     const data = await cloudFetch('/generate', {
       transcript: state.cues.slice(0, 80).map((c) => c.text).join(''),
@@ -853,12 +858,35 @@ els.btnAiIntro?.addEventListener('click', async () => {
   els.introTitle.value = generated.title;
   els.introSubtitle.value = generated.subtitle;
   els.outroText.value = generated.outro;
-  els.introStatus.textContent = '好了，可直接改';
+  // 試免費雲端生圖當片頭片尾背景，標題不給模型畫、由字卡疊，避免亂字
+  state.introImage = null; state.introImageSource = '';
+  try {
+    const data = await cloudFetch('/intro-image', { prompt: introImagePrompt(generated.title, generated.subtitle) });
+    if (!data?.image) throw new Error('no image');
+    const img = new Image();
+    await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject;
+      img.src = `data:${data.mime || 'image/jpeg'};base64,${data.image}`; });
+    state.introImage = img; state.introImageSource = 'cloud';
+    els.introStatus.textContent = '好了，AI生圖當背景，標題疊在上面，可直接改';
+  } catch (err) {
+    els.introStatus.textContent = err?.code === 'quota'
+      ? '雲端免費額度用完，先用字幕黃動畫字卡，標題可直接改'
+      : '雲端生圖沒回應，先用字幕黃動畫字卡，標題可直接改';
+  } finally { els.btnAiIntro.disabled = false; }
+});
+els.btnThumbnail?.addEventListener('click', () => {
+  const io = introOutroFor();
+  const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
+  drawTitleCard(canvas.getContext('2d'), canvas, thumbnailTitle(state.cues, state.currentFile?.name || state.importedName), io.subtitle, 1);
+  canvas.toBlob((blob) => { if (blob) download(blob, `${baseName()}-封面.png`); }, 'image/png');
+  els.introStatus.textContent = state.introImage ? '封面好了，用AI生圖背景' : '封面好了，用字幕黃字卡';
 });
 els.btnPreviewIntro?.addEventListener('click', () => {
   const io = introOutroFor();
   const show = (title, sub) => {
-    els.introOverlay.innerHTML = `<div class="intro-title"></div><div class="intro-sub"></div>`;
+    els.introOverlay.innerHTML = `<div class="intro-brand"></div><div class="intro-title"></div><div class="intro-sub"></div>`;
+    els.introOverlay.querySelector('.intro-brand').textContent = brandKit().name;
+    els.introOverlay.style.backgroundImage = state.introImage ? `linear-gradient(rgba(0,0,0,.45),rgba(0,0,0,.45)),url(${state.introImage.src})` : '';
     els.introOverlay.querySelector('.intro-title').textContent = title;
     els.introOverlay.querySelector('.intro-sub').textContent = sub;
     els.introOverlay.hidden = false;
@@ -1902,6 +1930,12 @@ function alignedCueFor(lang, cue, index) {
   });
   return best;
 }
+els.btnTranscriptView?.addEventListener('click', () => {
+  state.transcriptView = !state.transcriptView;
+  els.btnTranscriptView.setAttribute('aria-pressed', String(state.transcriptView));
+  els.btnTranscriptView.textContent = state.transcriptView ? '字幕視圖' : '逐字稿視圖';
+  renderCues();
+});
 function renderCues() {
   convertAllTraditional();
   const has = state.cues.length > 0;
@@ -1921,6 +1955,16 @@ function renderCues() {
     return;
   }
   els.cueList.innerHTML = '';
+  if (state.transcriptView) {
+    for (const para of transcriptParagraphs(state.cues)) {
+      const row = document.createElement('div'); row.className = 'transcript-para';
+      const btn = document.createElement('button'); btn.className = 'small'; btn.textContent = formatClock(para.start);
+      btn.addEventListener('click', () => { els.video.currentTime = para.start; els.video.play(); });
+      const span = document.createElement('span'); span.textContent = para.text;
+      row.append(btn, span); els.cueList.appendChild(row);
+    }
+    updateBusyButtons(); drawWaveform(); return;
+  }
   state.cues.forEach((cue, i) => {
     const row = document.createElement('div');
     row.className = 'cue-row';
@@ -2357,6 +2401,12 @@ function renderChapters() {
     els.chapterList.appendChild(row);
   }
 }
+els.btnSummary?.addEventListener('click', () => {
+  if (!state.chapters.length) state.chapters = chapterCandidates(state.cues);
+  renderChapters();
+  const summary = summarizeCues(state.cues, state.chapters);
+  els.summaryBox.textContent = summary.text || '先放字幕再產生摘要';
+});
 els.btnExportChapters.addEventListener('click', () => {
   convertAllTraditional();
   download(new Blob(['\ufeff' + chaptersToTxt(state.chapters)], { type: 'text/plain;charset=utf-8' }), `${baseName()}-章節時間戳.txt`);
@@ -2469,19 +2519,45 @@ function drawBurnedSubtitle(ctx, canvas, cue, st) {
     y += lineHeight;
   }
 }
-function drawTitleCard(ctx, canvas, title, subtitle) {
-  ctx.fillStyle = '#101012'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = '#00c2a8';
-  ctx.fillRect(canvas.width * 0.44, canvas.height * 0.36, canvas.width * 0.12, Math.max(3, canvas.height * 0.006));
+function drawTitleCard(ctx, canvas, title, subtitle, progress = 1) {
+  const brand = brandKit();
+  const frame = titleCardFrame(progress);
+  ctx.fillStyle = brand.ink; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (state.introImage) {
+    const img = state.introImage;
+    const scale = Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight) * frame.imageScale;
+    const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
+    ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `800 ${Math.round(canvas.height * 0.062)}px "Noto Sans TC", "PingFang TC", sans-serif`;
+  ctx.globalAlpha = frame.titleAlpha;
+  ctx.fillStyle = brand.accent;
+  ctx.font = `900 ${Math.round(canvas.height * 0.03)}px "Noto Sans TC", "PingFang TC", sans-serif`;
+  ctx.fillText(brand.name, canvas.width / 2, canvas.height * 0.3, canvas.width * 0.8);
+  ctx.globalAlpha = 1;
   const lines = wrapChineseText(title || '', []).split('\n').filter(Boolean);
-  lines.forEach((line, i) => ctx.fillText(line, canvas.width / 2, canvas.height * (0.46 + i * 0.09), canvas.width * 0.88));
+  ctx.font = `800 ${Math.round(canvas.height * 0.062)}px "Noto Sans TC", "PingFang TC", sans-serif`;
+  lines.forEach((line, i) => {
+    const y = canvas.height * (0.46 + i * 0.09);
+    const tw = Math.min(ctx.measureText(line).width, canvas.width * 0.88);
+    // 字幕黃高亮像正在播放的字幕逐段掃過
+    ctx.fillStyle = brand.accent;
+    ctx.fillRect(canvas.width / 2 - tw / 2 - 14, y - canvas.height * 0.045, (tw + 28) * frame.highlightRatio, canvas.height * 0.09);
+    ctx.globalAlpha = frame.titleAlpha;
+    ctx.fillStyle = frame.highlightRatio > 0.5 ? brand.ink : brand.paper;
+    ctx.fillText(line, canvas.width / 2, y, canvas.width * 0.88);
+    ctx.globalAlpha = 1;
+  });
+  ctx.fillStyle = brand.accent;
+  ctx.fillRect(canvas.width * 0.44, canvas.height * (0.46 + lines.length * 0.09 + 0.01),
+    canvas.width * 0.12 * frame.barRatio, Math.max(3, canvas.height * 0.006));
   if (subtitle) {
-    ctx.fillStyle = '#00c2a8';
+    ctx.globalAlpha = frame.subAlpha;
+    ctx.fillStyle = brand.paper;
     ctx.font = `700 ${Math.round(canvas.height * 0.034)}px "Noto Sans TC", "PingFang TC", sans-serif`;
-    ctx.fillText(subtitle, canvas.width / 2, canvas.height * (0.46 + lines.length * 0.09 + 0.04), canvas.width * 0.88);
+    ctx.fillText(subtitle, canvas.width / 2, canvas.height * (0.46 + lines.length * 0.09 + 0.07), canvas.width * 0.88);
+    ctx.globalAlpha = 1;
   }
 }
 function drawAssetOverlay(ctx, canvas) {
@@ -2605,8 +2681,9 @@ async function exportBurnedVideo(part = null, aiPart = null, options = {}) {
     };
     const draw = () => {
       const phase = phases[phaseIndex];
-      if (phase?.kind === 'intro') drawTitleCard(ctx, canvas, io.title, io.subtitle);
-      else if (phase?.kind === 'outro') drawTitleCard(ctx, canvas, io.outro, '');
+      const phaseProgress = phase ? Math.min(1, (Date.now() - phaseStartedAt) / 1000 / Math.max(0.1, phase.duration)) : 1;
+      if (phase?.kind === 'intro') drawTitleCard(ctx, canvas, io.title, io.subtitle, phaseProgress);
+      else if (phase?.kind === 'outro') drawTitleCard(ctx, canvas, io.outro, '', phaseProgress);
       else {
         drawVideoContain(ctx, canvas, video);
         if (phase?.kind === 'main') {

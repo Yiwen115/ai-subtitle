@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1448">
-<link rel="modulepreload" href="lib.js?v=20261231-1448">
+<link rel="stylesheet" href="styles.css?v=20261231-1505">
+<link rel="modulepreload" href="lib.js?v=20261231-1505">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -167,11 +167,14 @@
           <input id="intro-title" type="text" placeholder="影片標題">
           <label class="field-label" for="intro-subtitle">副標</label>
           <input id="intro-subtitle" type="text" placeholder="上集">
+          <label class="field-label" for="brand-name">品牌</label>
+          <input id="brand-name" type="text" value="AI字幕" maxlength="20">
           <label class="field-label" for="outro-text">片尾</label>
           <input id="outro-text" type="text" value="謝謝觀看">
           <div class="stack">
             <button id="btn-ai-intro">AI產生片頭片尾</button>
             <button id="btn-preview-intro">預覽</button>
+            <button id="btn-thumbnail">下載封面</button>
           </div>
           <p id="intro-status" class="note" role="status"></p>
         </div>
@@ -244,6 +247,7 @@
         <div class="cue-tools">
           <button id="btn-natural" disabled>自然斷句</button>
           <button id="btn-undo" disabled>復原</button>
+          <button id="btn-transcript-view" aria-pressed="false">逐字稿視圖</button>
         </div>
         <p class="note transcript-note">改字就像改稿，中英泰在同一句、照同一個切點</p>
         <div id="cue-list" class="cue-list"><p class="empty">無字幕</p></div>
@@ -279,8 +283,10 @@
             <div class="stack">
               <button id="btn-chapters">產生章節</button>
               <button id="btn-export-chapters" disabled>匯出章節</button>
+              <button id="btn-summary">產生摘要</button>
             </div>
             <div id="chapter-list" class="chapter-list"></div>
+            <div id="summary-box" class="summary-box" aria-live="polite"></div>
           </div>
         </details>
       </div>
@@ -358,6 +364,6 @@
     </details>
 </main>
 
-<script type="module" src="app.js?v=20261231-1448"></script>
+<script type="module" src="app.js?v=20261231-1505"></script>
 </body>
 </html>

@@ -18,7 +18,7 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
-  recommendCut, scanPageState, assistantReply,
+  recommendCut, scanPageState, assistantReply, normalizeBrandKit, introImagePrompt, titleCardFrame, thumbnailTitle, summarizeCues, transcriptParagraphs,
 } from './lib.js';
 
 let passed = 0;
@@ -1012,8 +1012,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1448'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1448"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1505'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1505"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1109,4 +1109,28 @@ check('首頁不放YouTube連結只留上傳',()=>{
   assert.ok(html.includes('選影片')||html.includes('放影片'));
   const r=assistantReply('怎麼操作',[],0,{block:'caption'});
   assert.ok(!/youtube/i.test(r.text));
+});
+
+check('AI片頭片尾生圖備案與品牌套件封面摘要逐字稿',()=>{
+  const brand=normalizeBrandKit({name:'我的頻道',accent:'bad'});
+  assert.equal(brand.name,'我的頻道'); assert.equal(brand.accent,'#ffd21f');
+  const prompt=introImagePrompt('水下文化資產','上集');
+  assert.match(prompt,/no text/); assert.match(prompt,/ffd21f/);
+  assert.equal(titleCardFrame(0).highlightRatio,0); assert.equal(titleCardFrame(1).highlightRatio,1);
+  assert.ok(titleCardFrame(.5).highlightRatio>0 && titleCardFrame(.5).highlightRatio<1);
+  const cues=[{start:0,end:4,text:'水下文化資產的價值很高'},{start:10,end:14,text:'博卡喇號是重要的例子'},{start:20,end:24,text:'教育推廣可以這樣做'}];
+  assert.ok(thumbnailTitle(cues,'2-2.mp4').length<=14);
+  const sum=summarizeCues(cues,[{title:'價值'}]);
+  assert.ok(sum.points.length>=1); assert.match(sum.text,/章節/);
+  const paras=transcriptParagraphs(cues);
+  assert.equal(paras.length,3); assert.equal(paras[1].start,10);
+  const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  const worker=readFileSync(new URL('./worker/src/index.js',import.meta.url),'utf8');
+  for(const id of ['brand-name','btn-thumbnail','btn-summary','summary-box','btn-transcript-view']) assert.ok(html.includes(`id="${id}"`),id);
+  assert.ok(app.includes("cloudFetch('/intro-image'")); assert.ok(app.includes('字幕黃動畫字卡'));
+  assert.ok(app.includes('drawTitleCard(ctx, canvas, io.title, io.subtitle, phaseProgress)'),'匯出帶動畫進度');
+  assert.ok(worker.includes('@cf/black-forest-labs/flux-1-schnell') && worker.includes("'/intro-image'"));
+  const readme=readFileSync(new URL('./README.md',import.meta.url),'utf8');
+  assert.ok(readme.includes('HyperFrames') && readme.includes('只借概念'));
 });

@@ -76,7 +76,24 @@ document.querySelectorAll('[data-step-link]').forEach((a) => {
   a.addEventListener('click', () => {
     setCurrentStep(Number(a.dataset.stepLink));
     openStep(a.getAttribute('href').slice(1));
+    if (a.dataset.gotoTab) setMobileTab(a.dataset.gotoTab);
   });
+});
+// 手機底部切換：一次只看一個面板，不一整排擠在一起
+function setMobileTab(tab) {
+  document.body.dataset.tab = tab;
+  document.querySelectorAll('.tabbar [data-tab]').forEach((b) => {
+    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  const target = { material: 'step-upload', proof: 'step-proof', review: 'step-review', export: 'step-export' }[tab];
+  if (target) openStep(target);
+}
+document.querySelectorAll('.tabbar [data-tab]').forEach((b) => {
+  b.addEventListener('click', () => setMobileTab(b.dataset.tab));
+});
+document.querySelector('.timeline')?.addEventListener('toggle', (e) => {
+  if (e.target.open && typeof drawWaveform === 'function') drawWaveform();
 });
 
 // ---------- 簡轉繁（本機OpenCC，lib.js靜態載入） ----------

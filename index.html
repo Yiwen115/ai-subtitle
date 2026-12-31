@@ -6,91 +6,25 @@
 <title>AI字幕</title>
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body data-tab="proof">
 <header class="topbar">
-  <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h1>AI字幕</h1></div>
-  <nav class="steps" aria-label="步驟">
-    <ol>
-      <li><a href="#step-upload" data-step-link="1" aria-current="step"><span>1</span>選影片</a></li>
-      <li><a href="#step-proof" data-step-link="2"><span>2</span>校對</a></li>
-      <li><a href="#step-review" data-step-link="3"><span>3</span>確認</a></li>
-      <li><a href="#step-export" data-step-link="4"><span>4</span>匯出</a></li>
-    </ol>
-  </nav>
+  <div class="brand"><svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 15h6M7 11h10"/></svg><h1>AI字幕</h1></div>
   <p id="progress-text" class="progress-text" role="status"></p>
   <div class="top-actions">
-    <label class="tool-btn" for="file-input">選影片</label>
     <button id="btn-auto" class="primary" disabled>自動完成</button>
-    <a class="tool-btn" href="#step-export" data-step-link="4">匯出</a>
+    <a class="tool-btn" href="#step-export" data-step-link="4" data-goto-tab="export">匯出</a>
   </div>
+  <nav class="steps" aria-label="步驟"><ol>
+    <li><a href="#step-upload" data-step-link="1" data-goto-tab="material" aria-current="step">素材</a></li>
+    <li><a href="#step-proof" data-step-link="2" data-goto-tab="proof">字幕</a></li>
+    <li><a href="#step-review" data-step-link="3" data-goto-tab="review">確認</a></li>
+    <li><a href="#step-export" data-step-link="4" data-goto-tab="export">匯出</a></li>
+  </ol></nav>
   <div class="progress-track" aria-hidden="true"><div id="progress-bar"></div></div>
 </header>
 
 <main class="editor">
-  <aside id="step-upload" class="panel panel-left" aria-label="素材與工具">
-    <div class="panel-head">素材</div>
-    <div class="panel-body">
-      <input id="file-input" class="visually-hidden" type="file" accept="video/*,audio/*" multiple>
-      <label class="drop-btn" for="file-input">＋ 選影片</label>
-      <div id="file-queue" class="file-queue"></div>
-      <p id="file-info" class="note"></p>
-      <div id="part-list" class="part-list" aria-label="分段"></div>
-      <label class="drop-btn secondary" for="import-input">匯入字幕</label>
-      <input id="import-input" class="visually-hidden" type="file" accept=".srt,.txt">
-
-      <div class="panel-head inner">AI字幕</div>
-      <label class="field-label" for="model-select">模型</label>
-      <select id="model-select">
-        <option value="Xenova/whisper-base">快速版</option>
-        <option value="Xenova/whisper-small" selected>準確版</option>
-        <option value="Xenova/whisper-small|word">精準時間版</option>
-      </select>
-      <div class="language-row" aria-label="字幕語言">
-        <label><input type="checkbox" checked disabled>中文</label>
-        <label><input id="lang-en" type="checkbox" value="en">中英</label>
-        <label><input id="lang-th" type="checkbox" value="th">中泰</label>
-      </div>
-      <button id="btn-translate" class="big" disabled>產生翻譯</button>
-      <div class="button-row small-row">
-        <button id="btn-transcribe" class="quiet" disabled>開始辨識</button>
-        <button id="btn-cancel" class="quiet" disabled>中斷</button>
-        <button id="btn-continue" class="quiet" disabled>繼續</button>
-      </div>
-
-      <div class="panel-head inner">工具</div>
-      <div class="button-row">
-        <button id="btn-filler-preview">預覽規則</button>
-        <button id="btn-filler-apply" class="primary" disabled>確認套用</button>
-      </div>
-      <div id="filler-preview" class="preview-list"></div>
-
-      <details class="fold">
-        <summary>進階</summary>
-        <div class="fold-body">
-          <label class="field-label" for="glossary-input">詞庫</label>
-          <textarea id="glossary-input" rows="5" placeholder="一行一個"></textarea>
-          <label class="field-label" for="delete-words-input">刪除詞</label>
-          <textarea id="delete-words-input" rows="5" placeholder="一行一個"></textarea>
-          <label class="field-label" for="replace-rules-input">替換</label>
-          <textarea id="replace-rules-input" rows="5" placeholder="原詞→新詞"></textarea>
-          <div class="button-row">
-            <button id="btn-save-rules" class="primary">儲存</button>
-            <button id="btn-clear-rules">清空</button>
-            <span id="rules-status" class="note" role="status"></span>
-          </div>
-          <label class="field-label" for="cloud-url-input">雲端網址</label>
-          <input id="cloud-url-input" type="url" placeholder="https://ai-subtitle-cloud.帳號.workers.dev">
-          <div class="button-row">
-            <button id="btn-save-cloud" class="primary">儲存雲端</button>
-            <span id="cloud-status" class="note" role="status"></span>
-          </div>
-        </div>
-      </details>
-    </div>
-  </aside>
-
   <section class="panel panel-center" aria-label="預覽">
-    <div class="panel-head">預覽<span id="current-cue-label" class="note head-note"></span></div>
     <div class="preview-stage">
       <div class="preview-wrap">
         <video id="video" controls playsinline preload="metadata"></video>
@@ -98,56 +32,122 @@
       </div>
     </div>
     <div class="transport">
-      <button id="btn-prev-cue" title="上一句">⏮ 上一句</button>
+      <span id="current-cue-label" class="note"></span>
+      <button id="btn-prev-cue" title="上一句">上一句</button>
       <button id="btn-loop-cue" title="循環目前句">循環</button>
       <button id="btn-slow" title="慢速">0.75倍</button>
-      <button id="btn-next-cue" title="下一句">下一句 ⏭</button>
+      <button id="btn-next-cue" title="下一句">下一句</button>
     </div>
+    <details class="timeline" aria-label="時間軸">
+      <summary>時間軸</summary>
+      <div class="timeline-bar">
+        <span class="note">拖字幕塊改時間</span>
+        <label class="note zoom">縮放<input id="wave-window" type="range" min="15" max="300" step="15" value="60"></label>
+        <span id="wave-time" class="note"></span>
+      </div>
+      <div class="timeline-body">
+        <div class="track-heads" aria-hidden="true">
+          <div class="track-head ruler-head"></div>
+          <div class="track-head video-head">影片</div>
+          <div class="track-head audio-head">聲音</div>
+          <div class="track-head sub-head">字幕</div>
+        </div>
+        <canvas id="waveform" height="150" aria-label="多軌時間軸，拖字幕塊改時間"></canvas>
+      </div>
+    </details>
   </section>
 
-  <aside class="panel panel-right" aria-label="字幕與屬性">
-    <details id="step-proof" class="step-details">
-      <summary><span class="step-no">2</span>字幕</summary>
-      <div class="panel-body">
-        <div class="button-row toolbar-main">
-          <button id="btn-undo" disabled>復原</button>
-          <button id="btn-natural" disabled>自然斷句</button>
-          <button id="btn-retranslate-all" disabled>全部重翻</button>
+  <aside id="step-upload" class="panel panel-left" aria-label="素材">
+    <div class="panel-body">
+      <input id="file-input" class="visually-hidden" type="file" accept="video/*,audio/*" multiple>
+      <label class="drop-btn" for="file-input">選影片</label>
+      <label class="drop-btn secondary" for="import-input">匯入字幕</label>
+      <input id="import-input" class="visually-hidden" type="file" accept=".srt,.txt">
+      <div id="file-queue" class="file-queue"></div>
+      <p id="file-info" class="note"></p>
+      <div id="part-list" class="part-list" aria-label="分段"></div>
+      <details class="fold more">
+        <summary>更多</summary>
+        <div class="fold-body">
+          <label class="field-label" for="model-select">模型</label>
+          <select id="model-select">
+            <option value="Xenova/whisper-base">快速版</option>
+            <option value="Xenova/whisper-small" selected>準確版</option>
+            <option value="Xenova/whisper-small|word">精準時間版</option>
+          </select>
+          <div class="language-row" aria-label="字幕語言">
+            <label><input type="checkbox" checked disabled>中文</label>
+            <label><input id="lang-en" type="checkbox" value="en">中英</label>
+            <label><input id="lang-th" type="checkbox" value="th">中泰</label>
+          </div>
+          <button id="btn-translate" class="big" disabled>產生翻譯</button>
+          <div class="stack">
+            <button id="btn-transcribe" disabled>開始辨識</button>
+            <button id="btn-cancel" disabled>中斷</button>
+            <button id="btn-continue" disabled>繼續</button>
+            <button id="btn-filler-preview">預覽規則</button>
+            <button id="btn-filler-apply" class="primary" disabled>確認套用</button>
+          </div>
+          <div id="filler-preview" class="preview-list"></div>
+          <label class="field-label" for="glossary-input">詞庫</label>
+          <textarea id="glossary-input" rows="4" placeholder="一行一個"></textarea>
+          <label class="field-label" for="delete-words-input">刪除詞</label>
+          <textarea id="delete-words-input" rows="4" placeholder="一行一個"></textarea>
+          <label class="field-label" for="replace-rules-input">替換</label>
+          <textarea id="replace-rules-input" rows="4" placeholder="原詞→新詞"></textarea>
+          <div class="stack">
+            <button id="btn-save-rules" class="primary">儲存</button>
+            <button id="btn-clear-rules">清空</button>
+          </div>
+          <span id="rules-status" class="note" role="status"></span>
+          <label class="field-label" for="cloud-url-input">雲端網址</label>
+          <input id="cloud-url-input" type="url" placeholder="https://ai-subtitle-cloud.帳號.workers.dev">
+          <div class="stack"><button id="btn-save-cloud" class="primary">儲存雲端</button></div>
+          <span id="cloud-status" class="note" role="status"></span>
         </div>
-        <details class="fold">
+      </details>
+    </div>
+  </aside>
+
+  <aside class="panel panel-right" aria-label="字幕">
+    <details id="step-proof" class="step-details" open>
+      <summary>字幕</summary>
+      <div class="panel-body">
+        <div class="cue-tools">
+          <button id="btn-natural" disabled>自然斷句</button>
+          <button id="btn-undo" disabled>復原</button>
+        </div>
+        <div id="cue-list" class="cue-list"><p class="empty">無字幕</p></div>
+        <details class="fold more">
           <summary>更多</summary>
           <div class="fold-body">
-            <div class="search-box">
-              <input id="search-input" type="search" placeholder="搜尋">
-              <input id="replace-input" type="text" placeholder="取代">
-              <button id="btn-replace-preview">取代</button>
-            </div>
-            <p id="replace-info" class="note"></p>
-            <div class="button-row">
+            <div class="stack">
+              <button id="btn-retranslate-all" disabled>全部重翻</button>
               <button id="btn-add-cue">新增一句</button>
               <button id="btn-restore-original" disabled>還原原稿</button>
             </div>
+            <input id="search-input" type="search" placeholder="搜尋">
+            <input id="replace-input" type="text" placeholder="取代">
+            <div class="stack"><button id="btn-replace-preview">取代</button></div>
+            <p id="replace-info" class="note"></p>
           </div>
         </details>
-        <div id="cue-list" class="cue-list">
-          <p class="empty">無字幕</p>
-        </div>
       </div>
     </details>
 
     <details id="step-review" class="step-details">
-      <summary><span class="step-no">3</span>確認</summary>
+      <summary>確認</summary>
       <div class="panel-body">
-        <div class="button-row">
+        <div class="stack">
           <button id="btn-detect-issues" class="primary">產生清單</button>
           <button id="btn-export-issues" disabled>匯出清單</button>
-          <span id="issues-summary" class="note"></span>
         </div>
+        <span id="issues-summary" class="note"></span>
         <div id="issue-list" class="issue-list"></div>
-        <details class="fold">
-          <summary>進階</summary>
+        <details class="fold more">
+          <summary>更多</summary>
           <div class="fold-body">
-            <div class="button-row">
+            <div class="stack">
               <button id="btn-chapters">產生章節</button>
               <button id="btn-export-chapters" disabled>匯出章節</button>
             </div>
@@ -157,66 +157,51 @@
       </div>
     </details>
 
-    <details id="step-export" class="step-details">
-      <summary><span class="step-no">4</span>匯出</summary>
+    <details id="step-export" class="step-details" open>
+      <summary>分段匯出</summary>
       <div class="panel-body">
-        <div class="export-grid">
-          <button id="btn-export-srt" class="primary big" disabled>中文SRT</button>
-          <button id="btn-export-en-srt" class="big" disabled>中英SRT</button>
-          <button id="btn-export-th-srt" class="big" disabled>中泰SRT</button>
-        </div>
-        <div id="export-list" class="button-row"></div>
-        <div class="panel-head inner">分段匯出（影片+字幕）</div>
         <div id="part-export-list" class="part-export-list" aria-label="分段匯出"></div>
         <p id="export-note" class="note"></p>
-        <div class="burn-box">
-          <div class="panel-head inner">字幕樣式</div>
-          <div class="burn-controls">
-            <label>字大小<input id="sub-size" type="range" min="18" max="56" step="2" value="30"></label>
-            <label>位置<select id="sub-position"><option value="bottom" selected>下</option><option value="middle">中</option><option value="top">上</option></select></label>
-            <label>顏色<select id="sub-color"><option value="white" selected>白</option><option value="yellow">黃</option><option value="black">黑</option></select></label>
-            <label class="check-label"><input id="sub-no-punct" type="checkbox" checked>無標點</label>
-          </div>
-          <div class="button-row burn-actions">
-            <button id="btn-export-video" class="primary big" disabled>匯出影片</button>
-            <button id="btn-cancel-video" class="big" disabled>取消</button>
-          </div>
-          <p id="video-export-status" class="note" role="status"></p>
-          <div id="video-export-result"></div>
-        </div>
-        <details class="fold">
-          <summary>進階</summary>
+        <details class="fold more">
+          <summary>更多</summary>
           <div class="fold-body">
-            <div class="button-row">
+            <div class="stack">
+              <button id="btn-export-srt" class="primary" disabled>中文SRT</button>
+              <button id="btn-export-en-srt" disabled>中英SRT</button>
+              <button id="btn-export-th-srt" disabled>中泰SRT</button>
               <button id="btn-export-original-srt" disabled>原話SRT</button>
               <button id="btn-export-vtt" disabled>VTT</button>
               <button id="btn-export-txt" disabled>TXT</button>
+            </div>
+            <div id="export-list" class="stack"></div>
+            <div class="burn-box">
+              <p class="field-label">字幕樣式</p>
+              <div class="burn-controls">
+                <label>字大小<input id="sub-size" type="range" min="18" max="56" step="2" value="30"></label>
+                <label>位置<select id="sub-position"><option value="bottom" selected>下</option><option value="middle">中</option><option value="top">上</option></select></label>
+                <label>顏色<select id="sub-color"><option value="white" selected>白</option><option value="yellow">黃</option><option value="black">黑</option></select></label>
+                <label class="check-label"><input id="sub-no-punct" type="checkbox" checked>無標點</label>
+              </div>
+              <div class="stack">
+                <button id="btn-export-video" class="primary" disabled>匯出影片</button>
+                <button id="btn-cancel-video" disabled>取消</button>
+              </div>
+              <p id="video-export-status" class="note" role="status"></p>
+              <div id="video-export-result"></div>
             </div>
           </div>
         </details>
       </div>
     </details>
   </aside>
-
-  <section class="timeline" aria-label="時間軸">
-    <div class="timeline-bar">
-      <span class="timeline-title">時間軸</span>
-      <span class="note">拖字幕塊改時間</span>
-      <label class="note zoom">縮放<input id="wave-window" type="range" min="15" max="300" step="15" value="60"></label>
-      <span id="wave-time" class="note"></span>
-    </div>
-    <div class="timeline-body">
-      <div class="track-heads" aria-hidden="true">
-        <div class="track-head ruler-head"></div>
-        <div class="track-head video-head">影片</div>
-        <div class="track-head audio-head">聲音</div>
-        <div class="track-head sub-head">字幕</div>
-      </div>
-      <canvas id="waveform" height="150" aria-label="多軌時間軸，拖字幕塊改時間"></canvas>
-    </div>
-  </section>
 </main>
 
+<nav class="tabbar" aria-label="功能">
+  <button type="button" data-tab="material"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>素材</button>
+  <button type="button" data-tab="proof" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h10M4 17h13"/></svg>字幕</button>
+  <button type="button" data-tab="review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>確認</button>
+  <button type="button" data-tab="export"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>匯出</button>
+</nav>
 <script type="module" src="app.js"></script>
 </body>
 </html>

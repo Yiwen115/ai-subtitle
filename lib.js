@@ -2398,7 +2398,8 @@ export function scanPageState(context = {}) {
   const hasSubs = counts.zh + counts.en + counts.th > 0;
   const missing = [];
   if (!block) missing.push('先選功能區塊');
-  if (block === 'subtitle' && !hasSubs) missing.push('放中英泰字幕，影片可不放');
+  if ((block === 'slice' || block === 'subtitle') && !hasSubs) missing.push('放中英泰字幕，影片可不放');
+  if (block === 'caption' && !hasVideo) missing.push('放影片');
   if ((block === 'ai' || block === 'generate') && !hasVideo) missing.push('放影片');
   if (block === 'both' && !hasVideo) missing.push('放影片');
   if (block === 'both' && !hasSubs) missing.push('放字幕');
@@ -2417,7 +2418,7 @@ export function assistantReply(question, cues, duration = 0, context = {}) {
   const q = String(question || '').trim();
   const state = scanPageState(context);
   const rec = state.recommendation || recommendCut(cues, duration, context);
-  const blockName = { subtitle: '字幕切上下集', ai: 'AI剪輯', both: '影片＋字幕', generate: 'AI產生字幕' }[state.block] || '還沒選功能';
+  const blockName = { caption: '上字幕', slice: '切片', subtitle: '切片', ai: '上字幕', both: '切片', generate: '上字幕' }[state.block] || '還沒選入口';
   const cutText = rec ? `推薦切${formatClock(rec.cut)}，${rec.reason}，上集${formatClock(rec.upperDuration)}、下集${formatClock(rec.lowerDuration)}，${rec.upperSummary}，${rec.lowerSummary}` : '';
   const actions = [];
   const addCutActions = () => {
@@ -2433,7 +2434,7 @@ export function assistantReply(question, cues, duration = 0, context = {}) {
     if (state.missing.length) parts.push(`還缺，${state.missing.join('、')}`);
     else if (state.ready) parts.push('東西齊了，可以按完成');
     if (cutText) parts.push(cutText);
-    if (!state.block) actions.push({ id: 'block-subtitle', label: '選字幕切上下集' }, { id: 'block-both', label: '選影片＋字幕' });
+    if (!state.block) actions.push({ id: 'block-caption', label: '選上字幕' }, { id: 'block-slice', label: '選切片' });
     if (state.missing.some((m) => m.includes('字幕'))) actions.push({ id: 'pick-subs', label: '選字幕' });
     if (state.missing.some((m) => m.includes('影片'))) actions.push({ id: 'pick-video', label: '選影片' });
     if (rec) addCutActions();
@@ -2454,7 +2455,7 @@ export function assistantReply(question, cues, duration = 0, context = {}) {
   }
   if (/切哪|切點|上下集|幫我切|自然分段|推薦/.test(q)) {
     if (!rec) {
-      return { text: state.hasSubs ? '字幕太短或句數太少，先放完整中文字幕我再判斷' : '先放中文字幕，我看逐字稿幫妳找切點', action: 'need-subs', recommendation: null, state, actions: [{ id: 'pick-subs', label: '選字幕' }, { id: 'block-subtitle', label: '選字幕切上下集' }] };
+      return { text: state.hasSubs ? '字幕太短或句數太少，先放完整中文字幕我再判斷' : '先放中文字幕，我看逐字稿幫妳找切點', action: 'need-subs', recommendation: null, state, actions: [{ id: 'pick-subs', label: '選字幕' }, { id: 'block-slice', label: '選切片' }] };
     }
     addCutActions();
     actions.push({ id: 'finish', label: '用這個切並完成' });

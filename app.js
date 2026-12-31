@@ -15,7 +15,7 @@ import {
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply,
-} from './lib.js?v=20261231-1415';
+} from './lib.js?v=20261231-1432';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -2699,15 +2699,48 @@ wizardEls.toggle?.addEventListener('click', () => {
   if (toEditor) drawWaveform();
   window.scrollTo({ top: 0 });
 });
-let wizardBlock = null;
-const blockDesc = { subtitle: '只放中英泰字幕，影片可不放，切上下集下載SRT', ai: '只放影片，AI產生字幕並剪好一部片', both: '影片跟字幕一起切上下集，可選燒進或分開', generate: '只放影片，AI產生繁體字幕下載SRT，不剪片' };
-$('block-select')?.addEventListener('change', (e) => {
-  wizardBlock = e.target.value || null;
-  if (wizardBlock) wizardEls.root.dataset.block = wizardBlock; else delete wizardEls.root.dataset.block;
-  document.querySelector('.wizard-steps')?.toggleAttribute('hidden', !wizardBlock);
-  const desc = $('block-desc'); if (desc) desc.textContent = blockDesc[wizardBlock] || '選好只會顯示那個區塊';
-  syncWizard();
+let wizardBlock = 'caption';
+const blockDesc = { caption: '放影片，AI產生繁體字幕，也可以套用現有中英泰字幕', slice: '放中英泰字幕，影片可不放，自然切上下集' };
+function selectEntry(entry) {
+  wizardBlock = entry === 'slice' ? 'slice' : 'caption';
+  wizardEls.root.dataset.block = wizardBlock;
+  document.querySelectorAll('[data-entry]').forEach((btn) => btn.setAttribute('aria-pressed', String(btn.dataset.entry === wizardBlock)));
+  const desc = $('block-desc'); if (desc) desc.textContent = blockDesc[wizardBlock];
+  syncWizard(); renderCutRecommend();
+}
+document.querySelectorAll('[data-entry]').forEach((btn) => btn.addEventListener('click', () => selectEntry(btn.dataset.entry)));
+const demoRange = $('demo-range'); const demoTrack = $('demo-track');
+function setDemoPlayhead(value) {
+  const pct = Math.max(0, Math.min(100, Number(value) || 0));
+  if (demoRange) demoRange.value = pct;
+  const head = $('demo-playhead'); if (head) head.style.left = `${pct}%`;
+  demoTrack?.setAttribute('aria-valuenow', String(Math.round(pct)));
+  const sec = Math.round(739 * pct / 100);
+  const time = $('demo-time'); if (time) time.textContent = formatClock(sec);
+}
+demoRange?.addEventListener('input', () => setDemoPlayhead(demoRange.value));
+demoTrack?.addEventListener('pointerdown', (e) => {
+  const move = (ev) => { const r = demoTrack.getBoundingClientRect(); setDemoPlayhead((ev.clientX - r.left) / r.width * 100); };
+  move(e); demoTrack.setPointerCapture?.(e.pointerId);
+  const up = () => { demoTrack.removeEventListener('pointermove', move); demoTrack.removeEventListener('pointerup', up); };
+  demoTrack.addEventListener('pointermove', move); demoTrack.addEventListener('pointerup', up);
 });
+demoTrack?.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setDemoPlayhead(Number(demoRange?.value || 52) + (e.key === 'ArrowRight' ? 2 : -2)); } });
+setDemoPlayhead(52);
+const uiText = {
+  zh: { heroSub: '中英泰自動對照，切點先推薦給你看', demoHint: '拖曳時間軸試試', entryCaption: '上字幕', entryCaptionDesc: '放影片，AI產生或套用現有字幕', entrySlice: '切片', entrySliceDesc: '中英泰對照，自然切上下集', assistant: 'AI助手', assistantNote: '問切點、狀態或怎麼改' },
+  en: { heroSub: 'Chinese, English and Thai stay aligned, with a recommended cut first', demoHint: 'Drag the timeline', entryCaption: 'Caption', entryCaptionDesc: 'Add video, generate or apply subtitles', entrySlice: 'Slice', entrySliceDesc: 'Align zh/en/th and split naturally', assistant: 'AI assistant', assistantNote: 'Ask about cuts, status or fixes' },
+  th: { heroSub: 'จีน อังกฤษ และไทยตรงกัน พร้อมจุดตัดที่แนะนำ', demoHint: 'ลากเส้นเวลา', entryCaption: 'ใส่ซับ', entryCaptionDesc: 'ใส่วิดีโอ สร้างหรือใช้ซับที่มี', entrySlice: 'ตัดคลิป', entrySliceDesc: 'เทียบ zh/en/th และแบ่งตามธรรมชาติ', assistant: 'ผู้ช่วย AI', assistantNote: 'ถามจุดตัด สถานะ หรือวิธีแก้' },
+};
+function setUiLang(lang) {
+  const dict = uiText[lang] || uiText.zh;
+  document.documentElement.lang = lang === 'en' ? 'en' : lang === 'th' ? 'th' : 'zh-Hant';
+  document.querySelectorAll('[data-i18n]').forEach((el) => { if (dict[el.dataset.i18n]) el.textContent = dict[el.dataset.i18n]; });
+  document.querySelectorAll('[data-ui-lang]').forEach((btn) => btn.setAttribute('aria-pressed', String(btn.dataset.uiLang === lang)));
+  try { localStorage.setItem('ai-subtitle-ui-lang', lang); } catch {}
+}
+document.querySelectorAll('[data-ui-lang]').forEach((btn) => btn.addEventListener('click', () => setUiLang(btn.dataset.uiLang)));
+try { setUiLang(localStorage.getItem('ai-subtitle-ui-lang') || 'zh'); } catch { setUiLang('zh'); }
 function wizardHasSubs() {
   return ['zh', 'en', 'th'].some((l) => state.alignedTracks[l]?.cues?.length) || state.cues.length > 0;
 }
@@ -2733,7 +2766,7 @@ function syncWizard() {
     const em = li?.querySelector('em');
     if (em) em.textContent = has ? `已放，${track?.cues?.length || state.cues.length}句` : '未放';
   }
-  wizardEls.subStatus.textContent = hasSubs ? '字幕放好了，切點自動對照' : '沒有字幕也可以，AI會自己產生';
+  wizardEls.subStatus.textContent = hasSubs ? '字幕放好了，切點自動對照' : wizardBlock === 'slice' ? '切片要放中英泰字幕，影片可不放' : '沒有字幕也可以，AI會自己產生';
   const cut = typeof detectAlignedCut === 'function' ? detectAlignedCut() : null;
   wizardEls.cutHint.textContent = cut != null
     ? `推薦切${formatClock(cut)}，中英泰照這個切，下集從00:00開始`
@@ -2742,12 +2775,12 @@ function syncWizard() {
   const report = els.alignedReport?.textContent?.trim();
   wizardEls.progressText.textContent = busy
     ? (progress || '處理中')
-    : (report || (!wizardBlock ? '先選上面的區塊' : wizardBlock === 'subtitle' ? (hasSubs ? '可以按完成，只下載中英泰字幕上下集' : '放中英泰字幕，影片可不放') : wizardBlock === 'ai' || wizardBlock === 'generate' ? (hasVideo ? '可以按完成了' : '放影片，字幕AI自己產生') : (hasVideo && hasSubs ? '可以按完成上下集了' : '影片跟字幕都要放')));
+    : (report || (wizardBlock === 'slice' ? (hasSubs ? '可以切片了，中英泰照同一個切點' : '放中英泰字幕，影片可不放') : (hasVideo ? '可以上字幕了' : '放影片，字幕AI自己產生')));
   wizardEls.progressBar.style.width = els.progressBar?.style.width || (hasVideo || hasSubs ? '66%' : '0');
-  wizardEls.finish.disabled = busy || !wizardBlock || (wizardBlock === 'subtitle' ? !hasSubs : wizardBlock === 'ai' || wizardBlock === 'generate' ? !hasVideo : !(hasVideo && hasSubs));
-  wizardEls.finish.textContent = busy ? '處理中' : wizardBlock === 'subtitle' ? '完成字幕上下集' : wizardBlock === 'ai' ? 'AI完成一部片' : wizardBlock === 'generate' ? 'AI產生字幕'  : '完成上下集';
-  if (wizardEls.modeTogether) wizardEls.modeTogether.disabled = wizardBlock !== 'both' || !hasVideo;
-  if (wizardEls.modeSeparate) wizardEls.modeSeparate.disabled = wizardBlock !== 'both' || !hasVideo;
+  wizardEls.finish.disabled = busy || (wizardBlock === 'slice' ? !hasSubs : !hasVideo);
+  wizardEls.finish.textContent = busy ? '處理中' : wizardBlock === 'slice' ? '切成上下集' : '完成上字幕';
+  if (wizardEls.modeTogether) wizardEls.modeTogether.disabled = !hasVideo;
+  if (wizardEls.modeSeparate) wizardEls.modeSeparate.disabled = !hasVideo;
   const separate = state.exportMode === 'separate';
   wizardEls.modeTogether?.setAttribute('aria-pressed', String(!separate));
   wizardEls.modeSeparate?.setAttribute('aria-pressed', String(separate));
@@ -2757,8 +2790,7 @@ wizardEls.modeTogether?.addEventListener('click', () => { els.btnModeTogether?.c
 wizardEls.modeSeparate?.addEventListener('click', () => { els.btnModeSeparate?.click(); syncWizard(); });
 wizardEls.finish?.addEventListener('click', async () => {
   wizardEls.result.textContent = '';
-  if (wizardBlock === 'generate') { await runAuto(0); if (state.cues.length) $('btn-export-srt')?.click(); }
-  else if (wizardBlock === 'ai') els.btnAuto?.click();
+  if (wizardBlock === 'caption') els.btnAuto?.click();
   else if (wizardHasSubs() && els.btnAlignedSplit && !els.btnAlignedSplit.disabled) els.btnAlignedSplit.click();
   syncWizard();
 });
@@ -2812,7 +2844,7 @@ function renderCutRecommend() {
   const box = $('cut-recommend');
   if (!box) return null;
   const rec = currentRecommendation();
-  const show = Boolean(rec && wizardHasSubs() && (wizardBlock === 'subtitle' || wizardBlock === 'both' || !wizardBlock));
+  const show = Boolean(rec && wizardHasSubs() && (wizardBlock === 'slice' || wizardHasSubs()));
   box.hidden = !show;
   if (!show) return rec;
   // 預設就用推薦切點，使用者改過才保留手填
@@ -2871,10 +2903,7 @@ function applyAssistantAction(action) {
     assistantSay(action.id === 'trim-on' ? '已改成剪停頓' : '已改成不要剪停頓');
   } else if (action.id === 'separate') els.btnModeSeparate?.click();
   else if (action.id === 'together') els.btnModeTogether?.click();
-  else if (action.id === 'block-subtitle' || action.id === 'block-both') {
-    const select = $('block-select');
-    if (select) { select.value = action.id === 'block-subtitle' ? 'subtitle' : 'both'; select.dispatchEvent(new Event('change', { bubbles: true })); }
-  } else if (action.id === 'pick-subs') els.alignedInput?.click();
+  else if (['block-caption','block-slice','block-subtitle','block-both'].includes(action.id)) selectEntry(action.id === 'block-caption' ? 'caption' : 'slice'); else if (action.id === 'pick-subs') els.alignedInput?.click();
   else if (action.id === 'pick-video') els.fileInput?.click();
   else if (action.id === 'finish') wizardEls.finish?.click();
   else if (action.id === 'ask-cut') askAssistant('切哪裡好');
@@ -2919,5 +2948,6 @@ $('assistant-form')?.addEventListener('submit', (e) => {
   input.value = '';
 });
 
+selectEntry('caption');
 setInterval(() => { syncWizard(); renderCutRecommend(); }, 700);
 syncWizard();

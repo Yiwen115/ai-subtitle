@@ -4,13 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1415">
-<link rel="modulepreload" href="lib.js?v=20261231-1415">
+<link rel="stylesheet" href="styles.css?v=20261231-1432">
+<link rel="modulepreload" href="lib.js?v=20261231-1432">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
   <div class="brand"><svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 15h6M7 11h10"/></svg><h1>AI字幕</h1></div>
   <p id="progress-text" class="progress-text" role="status"></p>
+  <div class="language-switch" role="group" aria-label="介面語言">
+    <button type="button" data-ui-lang="zh" aria-pressed="true">中文</button><button type="button" data-ui-lang="en" aria-pressed="false">EN</button><button type="button" data-ui-lang="th" aria-pressed="false">ไทย</button>
+  </div>
   <div class="top-actions">
     <button id="btn-auto" class="primary" disabled>完成一部片</button>
     <button id="btn-toggle-editor" type="button">編輯</button>
@@ -24,21 +27,27 @@
   <div class="progress-track" aria-hidden="true"><div id="progress-bar"></div></div>
 </header>
 
-<section class="wizard" id="wizard" aria-label="三步驟完成上下集">
+<section class="wizard" id="wizard" aria-label="上字幕與切片" data-block="caption">
   <div class="wizard-head">
-    <h2>你要做哪一種</h2>
-    <p>先選區塊，其他不會混在一起</p>
+    <p class="hero-kicker">SUBTITLE STUDIO</p>
+    <h2 class="playing-title" aria-label="字幕上好，影片自然切開"><span>字幕上好</span><span class="playing-highlight">影片自然切開</span></h2>
+    <p class="hero-sub" data-i18n="heroSub">中英泰自動對照，切點先推薦給你看</p>
+    <div class="demo-timeline" id="demo-timeline">
+      <div class="demo-track" id="demo-track" role="slider" aria-label="示範時間軸，可拖曳播放頭" aria-valuemin="0" aria-valuemax="100" aria-valuenow="52" tabindex="0">
+        <span class="demo-segment demo-upper">上集</span><span class="demo-segment demo-lower">下集</span>
+        <i class="demo-cut" aria-hidden="true"></i><i class="demo-playhead" id="demo-playhead" aria-hidden="true"></i>
+      </div>
+      <input id="demo-range" type="range" min="0" max="100" value="52" aria-label="拖曳示範播放頭">
+      <p class="demo-readout"><span data-i18n="demoHint">拖曳時間軸試試</span><strong id="demo-time">06:24</strong></p>
+    </div>
   </div>
-  <label class="block-select-label" for="block-select">選功能</label>
-  <select id="block-select" class="block-select">
-    <option value="">請選擇</option>
-    <option value="subtitle">字幕切上下集</option>
-    <option value="ai">AI剪輯</option>
-    <option value="both">影片＋字幕</option>
-    <option value="generate">AI產生字幕</option>
-  </select>
-  <p class="wizard-status" id="block-desc">選好只會顯示那個區塊</p>
-  <ol class="wizard-steps" hidden>
+  <div class="wizard-main">
+  <nav class="entry-nav" aria-label="兩個入口">
+    <button type="button" class="entry-btn" data-entry="caption" aria-pressed="true"><strong data-i18n="entryCaption">上字幕</strong><span data-i18n="entryCaptionDesc">放影片，AI產生或套用現有字幕</span></button>
+    <button type="button" class="entry-btn" data-entry="slice" aria-pressed="false"><strong data-i18n="entrySlice">切片</strong><span data-i18n="entrySliceDesc">中英泰對照，自然切上下集</span></button>
+  </nav>
+  <p class="wizard-status" id="block-desc">放影片，AI產生繁體字幕，也可以套用現有中英泰字幕</p>
+  <ol class="wizard-steps">
     <li class="wizard-card" id="wizard-step-1">
       <div class="wizard-num">1</div>
       <h3>放影片（可不放）</h3>
@@ -66,7 +75,7 @@
     </li>
     <li class="wizard-card" id="wizard-step-3">
       <div class="wizard-num">3</div>
-      <h3>完成上下集</h3>
+      <h3>完成</h3>
       <p class="wizard-hint" id="wizard-cut-hint">切點自動找，教學邏輯優先</p>
       <div class="cut-recommend" id="cut-recommend" hidden>
         <p class="cut-recommend-label">推薦切點</p>
@@ -93,8 +102,8 @@
       <div class="wizard-result" id="wizard-result" aria-live="polite"></div>
     </li>
   </ol>
-  <section class="ai-assistant" aria-label="AI助手">
-    <div class="ai-assistant-head"><span class="ai-assistant-mark" aria-hidden="true">✦</span><h3>AI助手</h3></div>
+  <details class="ai-assistant" aria-label="AI助手">
+    <summary><span class="ai-assistant-mark" aria-hidden="true">✦</span><span data-i18n="assistant">AI助手</span><span class="ai-assistant-inline-note" data-i18n="assistantNote">問切點、狀態或怎麼改</span></summary>
     <p class="ai-assistant-note">用白話問就好，我會看目前放了什麼</p>
     <div class="ai-assistant-chips">
       <button type="button" data-assistant-q="切哪裡好">切哪裡好</button>
@@ -108,7 +117,7 @@
       <input id="assistant-input" type="text" placeholder="例如，幫我切上下集" autocomplete="off">
       <button type="submit">問</button>
     </form>
-  </section>
+  </details></div>
   <p class="wizard-foot">要改字幕、片頭片尾、素材，點右上「編輯」</p>
 </section>
 
@@ -129,23 +138,6 @@
       <button id="btn-slow" title="慢速">0.75倍</button>
       <button id="btn-next-cue" title="下一句">下一句</button>
     </div>
-    <details class="timeline" aria-label="時間軸">
-      <summary>時間軸</summary>
-      <div class="timeline-bar">
-        <span class="note">拖字幕塊改時間</span>
-        <label class="note zoom">縮放<input id="wave-window" type="range" min="15" max="300" step="15" value="60"></label>
-        <span id="wave-time" class="note"></span>
-      </div>
-      <div class="timeline-body">
-        <div class="track-heads" aria-hidden="true">
-          <div class="track-head ruler-head"></div>
-          <div class="track-head video-head">影片</div>
-          <div class="track-head audio-head">聲音</div>
-          <div class="track-head sub-head">字幕</div>
-        </div>
-        <canvas id="waveform" height="150" aria-label="多軌時間軸，拖字幕塊改時間"></canvas>
-      </div>
-    </details>
   </section>
 
   <aside id="step-upload" class="panel panel-left" aria-label="素材">
@@ -241,7 +233,7 @@
 
   <aside class="panel panel-right" aria-label="字幕">
     <details id="step-proof" class="step-details" open>
-      <summary>字幕</summary>
+      <summary>逐字稿</summary>
       <div class="panel-body">
         <div class="cue-tools">
           <button id="btn-natural" disabled>自然斷句</button>
@@ -287,7 +279,7 @@
       </div>
     </details>
 
-    <details id="step-export" class="step-details" open>
+    <details id="step-export" class="step-details">
       <summary>分段匯出</summary>
       <div class="panel-body">
         <div class="export-mode" role="group" aria-label="匯出模式">
@@ -340,6 +332,23 @@
       </div>
     </details>
   </aside>
+    <details class="timeline workspace-timeline" open aria-label="時間軸">
+      <summary>時間軸</summary>
+      <div class="timeline-bar">
+        <span class="note">拖字幕塊改時間</span>
+        <label class="note zoom">縮放<input id="wave-window" type="range" min="15" max="300" step="15" value="60"></label>
+        <span id="wave-time" class="note"></span>
+      </div>
+      <div class="timeline-body">
+        <div class="track-heads" aria-hidden="true">
+          <div class="track-head ruler-head"></div>
+          <div class="track-head video-head">影片</div>
+          <div class="track-head audio-head">聲音</div>
+          <div class="track-head sub-head">字幕</div>
+        </div>
+        <canvas id="waveform" height="150" aria-label="多軌時間軸，拖字幕塊改時間"></canvas>
+      </div>
+    </details>
 </main>
 
 <nav class="tabbar" aria-label="功能">
@@ -348,6 +357,6 @@
   <button type="button" data-tab="review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>確認</button>
   <button type="button" data-tab="export"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>匯出</button>
 </nav>
-<script type="module" src="app.js?v=20261231-1415"></script>
+<script type="module" src="app.js?v=20261231-1432"></script>
 </body>
 </html>

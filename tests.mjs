@@ -1012,24 +1012,27 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1415'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1415"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1432'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1432"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
 });
 
-check('下拉選功能區塊只顯示選到的', () => {
+check('OvO兩入口上字幕切片與語言切換', () => {
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
-  assert.ok(html.includes('<select id="block-select"'));
-  for (const t of ['字幕切上下集','AI剪輯','影片＋字幕','AI產生字幕','影片可不放']) assert.ok(html.includes(t), t);
-  assert.ok(html.includes('class="wizard-steps" hidden'), '未選區塊不顯示步驟');
-  assert.ok(css.includes('.wizard[data-block="subtitle"] #wizard-step-1{display:none}'));
-  assert.ok(css.includes('.wizard[data-block="generate"] #wizard-step-2'));
-  assert.ok(app.includes("wizardBlock === 'subtitle' ? !hasSubs"), '只放字幕可完成');
-  assert.ok(app.includes("wizardBlock === 'generate'"), 'AI產生字幕區塊');
+  assert.equal((html.match(/data-entry=/g) || []).length, 2, '只留上字幕與切片兩個入口');
+  for (const t of ['上字幕','切片','data-entry="caption"','data-entry="slice"','data-ui-lang="zh"','data-ui-lang="en"','data-ui-lang="th"','playing-title','demo-track','demo-range']) assert.ok(html.includes(t), t);
+  assert.ok(!html.includes('block-select'), '不要下拉功能選單');
+  assert.ok(app.includes("wizardBlock === 'slice' ? !hasSubs : !hasVideo"), '切片只放字幕可完成，上字幕放影片');
+  assert.ok(app.includes('setDemoPlayhead') && app.includes('pointerdown'), '示範時間軸可拖曳');
+  assert.ok(app.includes('setUiLang') && app.includes('entryCaptionDesc'), 'zh/en/th語言切換');
+  assert.ok(css.includes('--accent:#ffd21f'), '字幕黃強調色');
+  assert.ok(css.includes('grid-template-areas:"preview transcript" "tools transcript" "timeline timeline"'), '預覽左逐字稿右時間軸底');
+  assert.ok(html.indexOf('workspace-timeline') > html.indexOf('panel-right'), '時間軸在工作區底部');
+  assert.ok(html.includes('<details class="ai-assistant"'), 'AI助手內嵌不是獨立入口');
 });
 
 check('推薦切點與AI助手掃描目前狀態', () => {
@@ -1043,14 +1046,14 @@ check('推薦切點與AI助手掃描目前狀態', () => {
   const state = scanPageState({ block: 'subtitle', tracks: { zh: { cues }, en: { cues: cues.slice(0, 3) } }, recommendation: rec });
   assert.equal(state.counts.zh, 40); assert.equal(state.ready, true);
   const reply = assistantReply('現在怎麼了', cues, 720, { block: 'subtitle', tracks: { zh: { cues } }, recommendation: rec });
-  assert.match(reply.text, /字幕切上下集/); assert.match(reply.text, /中40句/); assert.match(reply.text, /推薦切/);
+  assert.match(reply.text, /切片/); assert.match(reply.text, /中40句/); assert.match(reply.text, /推薦切/);
   assert.ok(reply.actions.some((a) => a.id === 'use-cut'));
   assert.ok(reply.actions.some((a) => a.id === 'finish'));
   const trim = assistantReply('不要剪停頓', cues, 720, { block: 'ai', hasVideo: true });
   assert.equal(trim.action, 'trim-off');
   const missing = assistantReply('怎麼改', [], 0, { block: null });
   assert.match(missing.text, /還缺/);
-  assert.ok(missing.actions.some((a) => a.id === 'block-subtitle'));
+  assert.ok(missing.actions.some((a) => a.id === 'block-slice'));
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
   for (const s of ['推薦切點','用這個切點','自己改時間','AI助手','切哪裡好','現在怎麼了','assistant-input']) assert.ok(html.includes(s), s);
@@ -1060,3 +1063,5 @@ check('推薦切點與AI助手掃描目前狀態', () => {
 
 await Promise.all(pendingChecks);
 console.log(`\n全部${passed}項測試通過`);
+
+check('OvO編輯式介面不重複卡片牆',()=>{const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');assert.ok(html.includes('playing-highlight'));assert.ok(!html.includes('value="generate"'));assert.ok(css.includes('.entry-nav'));assert.ok(css.includes('subtitle-play'));});

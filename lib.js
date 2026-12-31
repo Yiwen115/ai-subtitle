@@ -2003,6 +2003,252 @@ export async function translateCues(cues, targets, translator, options = {}) {
   return { cues: output, paused: false, total: jobs.length, done, translated, failed, checkCount };
 }
 
+
+// ---------- 處理位置、術語萃取與翻譯反思 ----------
+// 處理位置講清楚，雲端會送音訊片段就不宣稱完全不上傳，影片本身不被本站保存
+export function processingLocationNotice(options = {}) {
+  const cloudUrl = String(options.cloudUrl || '').trim();
+  const mode = options.mode || (cloudUrl ? 'cloud' : 'local');
+  if (mode === 'fallback-local') {
+    return {
+      mode,
+      label: '目前用本機辨識',
+      detail: '雲端免費辨識失敗或額度用完，已改在這台裝置的瀏覽器裡辨識，影片不會被本站保存',
+    };
+  }
+  if (mode === 'cloud' && cloudUrl) {
+    return {
+      mode: 'cloud',
+      label: '目前用雲端免費辨識',
+      detail: '只把音訊片段送到免費雲端處理，影片不會被本站保存，雲端失敗或額度用完會自動改本機辨識',
+    };
+  }
+  return {
+    mode: 'local',
+    label: '目前用本機辨識',
+    detail: '在這台裝置的瀏覽器裡辨識，影片不會被本站保存',
+  };
+}
+
+const TERM_STOP_CHARS = '的了是在和與及或就都也還把被讓從到對為以於之其這那個們麼嗎呢吧啊嗯喔哦欸';
+const TERM_STOP_PHRASES = [
+  '我們', '你們', '他們', '自己', '什麼', '怎麼', '這樣', '那樣', '因為', '所以', '如果', '但是',
+  '然後', '接下來', '可以', '沒有', '不是', '就是', '一個', '這個', '那個', '時候', '現在',
+  '今天', '大家', '老師', '同學', '課程', '影片', '字幕', '內容', '部分', '方式', '問題',
+  '進行', '使用', '透過', '相關', '重要', '主要', '不同', '其他', '以及', '還有', '已經',
+  '需要', '希望', '知道', '看到', '聽到', '覺得', '認為', '介紹', '說明', '學習', '教學',
+];
+const ENGLISH_STOP_WORDS = new Set([
+  'the', 'this', 'that', 'these', 'those', 'there', 'here', 'what', 'when', 'where', 'which',
+  'with', 'from', 'into', 'about', 'after', 'before', 'because', 'however', 'therefore',
+  'please', 'thank', 'thanks', 'welcome', 'today', 'first', 'second', 'third', 'next',
+]);
+
+function termCandidateScore(item) {
+  return item.count * 10 + Math.min(item.term.length, 12) + (item.kind === '英文術語' ? 4 : item.kind === '數字單位' ? 2 : 0);
+}
+
+// 從目前字幕萃取專有名詞候選，英文術語、數字單位、重複出現的中文詞組，已在詞庫的不再列
+export function extractTermCandidates(cues, existingGlossary = [], options = {}) {
+  const limit = Math.max(1, Math.min(80, Number(options.limit) || 40));
+  const existing = new Set(glossaryEntries(existingGlossary).map((entry) => entry.term.toLowerCase()));
+  const found = new Map();
+  const add = (term, kind, cueIndex, cueText) => {
+    const clean = basicSimplifiedToTraditional(String(term || '').replace(/\s+/g, ' ').trim());
+    if (clean.length < 2 || existing.has(clean.toLowerCase())) return;
+    const key = clean.toLowerCase();
+    const item = found.get(key) || { term: clean, kind, count: 0, cueCount: 0, example: '', lastCue: -1 };
+    item.count++;
+    if (item.lastCue !== cueIndex) { item.cueCount++; item.lastCue = cueIndex; }
+    if (!item.example) item.example = basicSimplifiedToTraditional(String(cueText || ''));
+    if (kind === '英文術語') item.kind = kind;
+    found.set(key, item);
+  };
+  const chineseCounts = new Map();
+  (cues || []).forEach((cue, cueIndex) => {
+    const text = basicSimplifiedToTraditional(cleanCueText(cue?.text || ''));
+    if (!text) return;
+    for (const match of text.matchAll(/[A-Za-z][A-Za-z0-9]*(?:[-'][A-Za-z0-9]+)*(?:\s+(?:[A-Z][A-Za-z0-9]*|[A-Z]{2,})(?:[-'][A-Za-z0-9]+)*){0,3}/g)) {
+      const term = match[0].trim();
+      const words = term.split(/\s+/);
+      const lower = term.toLowerCase();
+      const isAcronym = /^[A-Z]{2,}[0-9]*$/.test(term);
+      const hasDigit = /\d/.test(term);
+      const isCapitalized = words.every((word) => /^[A-Z]/.test(word));
+      if (ENGLISH_STOP_WORDS.has(lower)) continue;
+      if (!isAcronym && !hasDigit && !isCapitalized && !term.includes('-') && words.length === 1 && term.length < 5) continue;
+      add(term, '英文術語', cueIndex, text);
+    }
+    for (const match of text.matchAll(/(?:19|20)\d{2}\s*年|\d+(?:[.,]\d+)?\s*(?:%|％|元|分鐘|小時|天|週|個月|年|次|人|個|學分|分|秒|公斤|公克|公尺|公里|歲|頁|題|組|支|句)/g)) {
+      add(match[0].replace(/\s+/g, ''), '數字單位', cueIndex, text);
+    }
+    for (const segment of text.split(/[^\u3400-\u9fff]+/)) {
+      if (segment.length < 2) continue;
+      for (let len = 2; len <= Math.min(6, segment.length); len++) {
+        for (let i = 0; i + len <= segment.length; i++) {
+          const phrase = segment.slice(i, i + len);
+          if ([...phrase].some((ch) => TERM_STOP_CHARS.includes(ch))) continue;
+          if (TERM_STOP_PHRASES.some((stop) => phrase.includes(stop))) continue;
+          const item = chineseCounts.get(phrase) || { term: phrase, count: 0, cues: new Set(), example: text };
+          item.count++;
+          item.cues.add(cueIndex);
+          chineseCounts.set(phrase, item);
+        }
+      }
+    }
+  });
+  const chinese = [...chineseCounts.values()]
+    .filter((item) => item.cues.size >= 2 && (item.term.length >= 3 || item.cues.size >= 3))
+    .sort((a, b) => b.term.length - a.term.length || b.cues.size - a.cues.size || b.count - a.count);
+  const selectedChinese = [];
+  for (const item of chinese) {
+    if (existing.has(item.term.toLowerCase())) continue;
+    // 長詞已選時，裡面的短詞不重複列，短詞明顯更常出現才保留
+    const covered = selectedChinese.some((chosen) => chosen.term.includes(item.term)
+      && item.cues.size <= chosen.cues.size + 1);
+    if (covered) continue;
+    selectedChinese.push(item);
+    if (selectedChinese.length >= limit) break;
+  }
+  for (const item of selectedChinese) {
+    const key = item.term.toLowerCase();
+    if (!found.has(key)) {
+      found.set(key, {
+        term: item.term, kind: '中文詞組', count: item.count,
+        cueCount: item.cues.size, example: item.example, lastCue: -1,
+      });
+    }
+  }
+  return [...found.values()]
+    .map(({ lastCue, ...item }) => item)
+    .sort((a, b) => termCandidateScore(b) - termCandidateScore(a) || b.count - a.count || a.term.localeCompare(b.term))
+    .slice(0, limit);
+}
+
+// 把勾選的術語併進詞庫文字，已有的不重複加
+export function mergeGlossaryTerms(existingText, terms = []) {
+  const existing = parseGlossaryEntries(existingText);
+  const seen = new Set(existing.map((entry) => entry.term.toLowerCase()));
+  const lines = String(existingText || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  let added = 0;
+  for (const raw of terms || []) {
+    const term = basicSimplifiedToTraditional(String(raw?.term || raw || '').trim());
+    if (term.length < 2 || seen.has(term.toLowerCase())) continue;
+    seen.add(term.toLowerCase());
+    lines.push(term);
+    added++;
+  }
+  return { text: lines.join('\n'), added };
+}
+
+const ENGLISH_SHORTEN_RULES = [
+  [/\bit is important to note that\b/gi, ''],
+  [/\bplease note that\b/gi, ''],
+  [/\bin order to\b/gi, 'to'],
+  [/\bdue to the fact that\b/gi, 'because'],
+  [/\bin spite of the fact that\b/gi, 'although'],
+  [/\ba large number of\b/gi, 'many'],
+  [/\ba lot of\b/gi, 'many'],
+  [/\bfor the purpose of\b/gi, 'for'],
+  [/\bin the process of\b/gi, 'while'],
+  [/\bat this point in time\b/gi, 'now'],
+  [/\bhas the ability to\b/gi, 'can'],
+  [/\bis able to\b/gi, 'can'],
+  [/\bmake use of\b/gi, 'use'],
+  [/\bin addition to this\b/gi, 'also'],
+  [/\bas a result of this\b/gi, 'so'],
+  [/\bvery\s+(?=\w)/gi, ''],
+  [/\breally\s+(?=\w)/gi, ''],
+  [/\bjust\s+(?=\w)/gi, ''],
+];
+const THAI_SHORTEN_RULES = [
+  [/ในเรื่องของ/g, 'เรื่อง'],
+  [/ทำการ/g, ''],
+  [/เป็นอย่างมาก/g, 'มาก'],
+  [/อย่างมากมาย/g, 'มาก'],
+  [/ในขณะเดียวกัน/g, 'ขณะเดียวกัน'],
+  [/เนื่องจากว่า/g, 'เพราะ'],
+  [/เพื่อที่จะ/g, 'เพื่อ'],
+];
+
+function reflectionPreserves(source, before, after, lang, glossary) {
+  for (const token of extractProtectedTokens(source, glossary)) {
+    if (before.includes(token.replacement) && !after.includes(token.replacement)) return false;
+  }
+  if (NEGATION_TARGET[lang]?.test(before) && !NEGATION_TARGET[lang].test(after)) return false;
+  return true;
+}
+
+function shortenTranslation(source, translated, lang, glossary) {
+  let text = cleanTranslationText(translated, lang);
+  const rules = lang === 'th' ? THAI_SHORTEN_RULES : ENGLISH_SHORTEN_RULES;
+  for (const [re, replacement] of rules) text = text.replace(re, replacement);
+  text = text.replace(/\b(\w+)(?:\s+\1\b)+/gi, '$1').replace(/\s+/g, ' ').trim();
+  text = text.replace(/^[,;:\s]+/, '').replace(/\s+([,.!?;:])/g, '$1');
+  if (text) text = text[0].toUpperCase() + text.slice(1);
+  const srcLen = Math.max(1, cleanCueText(source).replace(/[\s，。、；：？！,.!?;:]/g, '').length);
+  const maxLen = Math.floor(srcLen * (lang === 'th' ? 3.4 : 4));
+  if (text.replace(/\s/g, '').length > maxLen && maxLen >= 24) {
+    const clauses = text.split(lang === 'th' ? /\s+/ : /(?<=[,;:])\s+/).filter(Boolean);
+    let kept = '';
+    for (const clause of clauses) {
+      const next = kept ? `${kept}${lang === 'th' ? ' ' : ' '}${clause}` : clause;
+      if (next.replace(/\s/g, '').length > maxLen && kept) break;
+      kept = next;
+    }
+    if (kept && kept.length < text.length) text = kept.replace(/[,;:\s]+$/, '');
+  }
+  text = cleanTranslationText(text, lang);
+  if (!text || text === cleanTranslationText(translated, lang)) return '';
+  return reflectionPreserves(source, translated, text, lang, glossary) ? text : '';
+}
+
+// 翻譯反思，過長、照抄、術語不一致給改寫建議，只建議不自動改掉使用者譯文
+export function translationReflection(source, translated, lang = 'en', glossary = []) {
+  const src = cleanCueText(source);
+  const out = cleanTranslationText(translated, lang);
+  if (!src || !out) return [];
+  const entries = [...glossaryEntries(glossary), ...referenceGlossaryEntries(lang)]
+    .filter((entry, i, arr) => arr.findIndex((x) => x.term === entry.term) === i);
+  const reflections = [];
+  const srcLen = Math.max(1, src.replace(/[\s，。、；：？！,.!?;:]/g, '').length);
+  const outLen = out.replace(/\s/g, '').length;
+  const longRatio = lang === 'th' ? 3.2 : 3.6;
+  if (srcLen >= 8 && outLen > 48 && outLen / srcLen > longRatio) {
+    reflections.push({
+      kind: 'too-long', label: '譯文過長，反思建議縮短',
+      suggestion: shortenTranslation(src, out, lang, entries),
+    });
+  }
+  const cjk = (out.match(/[\u3400-\u9fff]/g) || []).length;
+  if (cjk / Math.max(1, outLen) > 0.25) {
+    let suggestion = out;
+    for (const entry of entries) {
+      if (entry.translation && suggestion.includes(entry.term)) {
+        suggestion = suggestion.split(entry.term).join(entry.translation);
+      }
+    }
+    reflections.push({
+      kind: 'copied', label: '疑似照抄中文，反思建議重翻或套用術語譯法',
+      suggestion: suggestion !== out ? cleanTranslationText(suggestion, lang) : '',
+    });
+  }
+  for (const token of extractProtectedTokens(src, entries)) {
+    if (out.includes(token.replacement)) continue;
+    let suggestion = '';
+    if (token.text !== token.replacement && out.includes(token.text)) {
+      suggestion = cleanTranslationText(out.split(token.text).join(token.replacement), lang);
+    } else if (token.kind === 'term') {
+      suggestion = cleanTranslationText(`${out} (${token.replacement})`, lang);
+    }
+    reflections.push({
+      kind: 'term', label: `術語不一致，反思建議補上${token.replacement}`,
+      suggestion, term: token.replacement,
+    });
+  }
+  return reflections;
+}
+
 export function translationCheckIssues(cues, targets = ['en', 'th'], glossary = []) {
   const langs = normalizeTranslationTargets(targets);
   const issues = [];
@@ -2015,6 +2261,16 @@ export function translationCheckIssues(cues, targets = ['en', 'th'], glossary = 
       if (!Array.isArray(checks)) checks = validateTranslation(cue.text, translated, lang, glossary);
       if (status === 'stale') checks = [{ code: 'stale', label: '中文已改，待重翻', detail: '' }, ...checks];
       if (status === 'failed' && !checks.length) checks = [{ code: 'failed', label: '未翻譯', detail: '' }];
+      const reflections = translated ? translationReflection(cue.text, translated, lang, glossary) : [];
+      const reflectionExisting = { 'too-long': ['length'], copied: ['copied-chinese'], term: ['missing-term', 'missing-protected'] };
+      for (const reflection of reflections) {
+        const code = `reflection-${reflection.kind}`;
+        const already = checks.some((check) => check.code === code
+          || (reflectionExisting[reflection.kind] || []).includes(check.code));
+        if (!already) {
+          checks = [...checks, { code, label: reflection.label, detail: reflection.term || '' }];
+        }
+      }
       if (!checks.length) continue;
       issues.push({
         id: uid('issue'),
@@ -2026,7 +2282,8 @@ export function translationCheckIssues(cues, targets = ['en', 'th'], glossary = 
         original: cue.text,
         translated,
         backTranslation: cue.backTranslations?.[lang] || '',
-        suggestion: '',
+        suggestion: reflections.find((reflection) => reflection.suggestion)?.suggestion || '',
+        reflections,
         reason: checks.map((c) => c.detail ? `${c.label}：${c.detail}` : c.label).join('，'),
         checks,
         status: 'pending',
@@ -3366,7 +3623,7 @@ export function assistantReply(question, cues, duration = 0, context = {}) {
   }
   // 隱私與雲端
   if (/隱私|上傳|雲端|本機|資料.*哪|安全/.test(q)) {
-    return reply('用雲端辨識、翻譯或生圖時，音檔片段和文字會送到免費雲端處理，雲端沒回應或額度用完就退回本機，影片檔案本身不整支上傳\n只切字幕、改字幕、匯出SRT這些都在妳的瀏覽器裡完成，詞庫和規則存在瀏覽器，不用註冊帳號',
+    return reply('首頁和辨識區會顯示目前用雲端免費辨識還是本機辨識，用雲端時只把音訊片段送到免費雲端處理，影片不會被本站保存，雲端沒回應或額度用完就改本機辨識，狀態會跟著改\n只切字幕、改字幕、匯出SRT這些都在妳的瀏覽器裡完成，詞庫和規則存在瀏覽器，不用註冊帳號',
     'privacy', 'privacy', [ask('額度用完怎麼辦', '免費額度用完怎麼辦')]);
   }
   // 版面與編輯入口
@@ -3847,6 +4104,8 @@ export const CREDIT_ENTRIES = [
   { kind: '開源概念', name: 'WeftCut指令面板與時間註記', source: 'WeftCut/WeftCut', license: 'MIT', modified: '只借概念，未複製程式碼' },
   { kind: '開源概念', name: 'Concat改逐字稿就改影片', source: 'jub0t/Concat', license: 'AGPL-3.0', modified: '只借概念，絕不複製程式碼' },
   { kind: '開源概念', name: 'Orkas-VideoStudio交付驗收與本機專案', source: 'Orkas-AI/Orkas-VideoStudio', license: 'MIT', modified: '只借概念，未複製程式碼' },
+  { kind: '開源概念', name: 'OpenSubs處理位置講清楚', source: 'OpenSubs', license: 'AGPL', modified: '只借概念，絕不複製程式碼' },
+  { kind: '開源概念', name: 'VideoLingo術語萃取與翻譯反思', source: 'VideoLingo', license: 'Apache-2.0', modified: '只借概念，未複製程式碼' },
   { kind: '付費工具', name: 'Descript、VEED、CapCut、HeyGen、ElevenLabs、Runway、Fomofly等付費工具', source: '各服務官方', license: '付費或專有授權，本站不嵌入、不接付費API、不複製模板素材', modified: '只參考操作概念，功能由本站免費實作' },
 ];
 export function creditsText(options = {}) {

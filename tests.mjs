@@ -23,6 +23,7 @@ import {
   TEMPLATE_CATEGORIES, filterTemplates, normalizeTemplateSettings, templateSettingsText,
   normalizeIntroLayers, serializeIntroLayers, parseIntroLayers, EFFECT_LEVELS, normalizeEffectLevel, effectMotion, introFadeAlpha,
   cutCandidates, snapToCut, CREDIT_ENTRIES, creditsDownload,
+  processingLocationNotice, extractTermCandidates, mergeGlossaryTerms, translationReflection,
   setReferenceModel, referenceTranslationMemoryLookup, referenceCorrectionSuggestions, editingStyleProfile, editingStyleSummary, applyEditingStyle, editingStyleSkillMarkdown, shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
 } from './lib.js';
 
@@ -1073,8 +1074,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-2030'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-2030"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20270101-0100'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20270101-0100"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1619,7 +1620,7 @@ check('參考模型斷句詞庫修正翻譯記憶與三語對齊', () => {
   assert.equal(naturalSegmentCues(aligned, []).length, 2, '對齊句不合併重切');
   assert.ok(wrapChineseText(aligned[0].text).split('\n').every((l) => [...l].length <= 15), '長句匯出逐行15字');
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes("fetch('reference-model.json?v=20261231-2030')"), '網站載入模型');
+  assert.ok(app.includes("fetch('reference-model.json?v=20270101-0100')"), '網站載入模型');
   assert.ok(app.includes('preserveAligned'), '對照軌存在時保留對齊');
 });
 
@@ -1759,7 +1760,7 @@ check('設計品味定版，焦點看得見、微互動快、減少動態全停'
     assert.ok(css.includes(needle), `設計層要有${needle}`);
   }
   assert.ok(html.includes('name="theme-color"'), '主題色');
-  assert.ok(html.includes('styles.css?v=20261231-2030'), '快取版本2030');
+  assert.ok(html.includes('styles.css?v=20270101-0100'), '快取版本20270101-0100');
 });
 
 check('指令面板搜尋指令、字幕與註記', () => {
@@ -1864,4 +1865,87 @@ check('批次變更清單與OvO共享UI/UX數值', () => {
     'outline:2px solid #ffd21f', '.command-palette-item.active', '.tack-time']) {
     assert.ok(css.includes(needle), `css要有${needle}`);
   }
+});
+
+
+check('處理位置講清楚，雲端送音訊片段、失敗退本機狀態跟著改', () => {
+  const cloud = processingLocationNotice({ cloudUrl: 'https://example.workers.dev' });
+  assert.equal(cloud.mode, 'cloud');
+  assert.ok(cloud.label.includes('雲端免費辨識'));
+  assert.ok(cloud.detail.includes('只把音訊片段送到免費雲端'));
+  assert.ok(cloud.detail.includes('影片不會被本站保存'));
+  assert.ok(!cloud.detail.includes('完全不上傳'));
+  const local = processingLocationNotice({ cloudUrl: '' });
+  assert.equal(local.mode, 'local');
+  assert.ok(local.label.includes('本機辨識'));
+  const fallback = processingLocationNotice({ cloudUrl: 'https://example.workers.dev', mode: 'fallback-local' });
+  assert.equal(fallback.mode, 'fallback-local');
+  assert.ok(fallback.detail.includes('已改在這台裝置'));
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const needle of ['id="processing-location-home"', 'id="processing-location-editor"']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+  for (const needle of ['renderProcessingLocation(\'cloud\')', 'renderProcessingLocation(\'fallback-local\')', 'processingLocationNotice({']) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+  assert.ok(html.includes('styles.css?v=20270101-0100'), '快取版本20270101-0100');
+});
+
+check('術語自動萃取英文、數字單位與重複中文詞組，勾選加入詞庫', () => {
+  const cues = [
+    { id: 'a', start: 0, end: 3, text: '水下文化資產需要RAG檢索，保存30分鐘' },
+    { id: 'b', start: 3, end: 6, text: '水下文化資產的價值與RAG應用' },
+    { id: 'c', start: 6, end: 9, text: '再次介紹水下文化資產與博卡喇號' },
+  ];
+  const candidates = extractTermCandidates(cues, []);
+  const terms = candidates.map((item) => item.term);
+  assert.ok(terms.includes('水下文化資產'), terms.join('、'));
+  assert.ok(terms.includes('RAG'), terms.join('、'));
+  assert.ok(terms.includes('30分鐘'), terms.join('、'));
+  assert.ok(candidates.find((item) => item.term === 'RAG').example.includes('RAG'));
+  assert.ok(!extractTermCandidates(cues, [{ term: 'RAG' }]).some((item) => item.term === 'RAG'), '已在詞庫不重複列');
+  assert.deepEqual(extractTermCandidates([{ text: '大家好' }], []), [], '找不到回空清單');
+  const merged = mergeGlossaryTerms('既有詞', ['RAG', '水下文化資產', 'RAG']);
+  assert.equal(merged.added, 2);
+  assert.ok(merged.text.includes('既有詞\nRAG\n水下文化資產'));
+  assert.equal(mergeGlossaryTerms(merged.text, ['RAG']).added, 0, '重複加入不重複');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const needle of ['id="btn-extract-terms"', 'id="btn-add-terms"', 'id="term-candidates"']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+  for (const needle of ['extractTermCandidates(state.cues, glossaryEntries())', 'mergeGlossaryTerms(els.glossary.value, checked)', '找不到新的術語候選']) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+});
+
+check('翻譯反思過長、照抄與術語不一致，只建議不自動改', () => {
+  const glossary = [{ term: '水下文化資產', translation: 'underwater cultural heritage' }];
+  const long = translationReflection(
+    '水下文化資產的價值',
+    'It is important to note that in order to understand the value of underwater cultural heritage, we really need to look at a large number of very detailed examples from many different places and periods of history',
+    'en', glossary,
+  );
+  assert.ok(long.some((item) => item.kind === 'too-long' && item.suggestion), JSON.stringify(long));
+  const shortened = long.find((item) => item.kind === 'too-long').suggestion;
+  assert.ok(shortened.length < 120 && shortened.includes('underwater cultural heritage'));
+  const copied = translationReflection('水下文化資產', '水下文化資產', 'en', glossary);
+  assert.ok(copied.some((item) => item.kind === 'copied' && item.suggestion === 'underwater cultural heritage'));
+  const term = translationReflection('水下文化資產的價值', 'The value of heritage', 'en', glossary);
+  assert.ok(term.some((item) => item.kind === 'term' && item.suggestion.includes('underwater cultural heritage')));
+  const issues = translationCheckIssues([
+    { id: 'x', start: 0, end: 3, text: '水下文化資產的價值', translations: { en: 'The value of heritage' }, translationStatus: { en: 'ok' } },
+  ], ['en'], glossary);
+  assert.equal(issues.length, 1);
+  assert.ok(issues[0].suggestion.includes('underwater cultural heritage'), '清單帶反思建議');
+  assert.ok(Array.isArray(issues[0].reflections) && issues[0].reflections.length >= 1);
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const needle of ['套用反思建議', '反思建議，', "cue.translations[issue.lang] = cleanTranslationText(issue.suggestion, issue.lang)"]) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+  const readme = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
+  assert.ok(readme.includes('OpenSubs（AGPL）') && readme.includes('VideoLingo（Apache-2.0）'));
+  assert.ok(CREDIT_ENTRIES.some((entry) => entry.name.includes('OpenSubs') && entry.license === 'AGPL'));
+  assert.ok(CREDIT_ENTRIES.some((entry) => entry.name.includes('VideoLingo') && entry.license === 'Apache-2.0'));
 });

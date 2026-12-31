@@ -22,11 +22,12 @@ import {
   TEMPLATE_CATEGORIES, filterTemplates, normalizeTemplateSettings, templateSettingsText,
   normalizeIntroLayers, parseIntroLayers, serializeIntroLayers, normalizeEffectLevel, effectMotion, introFadeAlpha,
   cutCandidates, snapToCut, creditsDownload,
-} from './lib.js?v=20261231-2030';
+  processingLocationNotice, extractTermCandidates, mergeGlossaryTerms,
+} from './lib.js?v=20270101-0100';
 
 const $ = (id) => document.getElementById(id);
 // 輕量參考模型：邊界機率、詞庫、修正、翻譯記憶，載不到就用內建規則
-fetch('reference-model.json?v=20261231-2030').then((r) => r.ok ? r.json() : null)
+fetch('reference-model.json?v=20270101-0100').then((r) => r.ok ? r.json() : null)
   .then((model) => { if (model) { setReferenceModel(model); renderStyleCard(); } }).catch(() => {});
 const els = {
   fileInput: $('file-input'), fileQueue: $('file-queue'), fileInfo: $('file-info'),
@@ -71,6 +72,9 @@ const els = {
   templateChips: $('template-chips'), templateGrid: $('template-grid'), templateStatus: $('template-status'),
   introLayerPreview: $('intro-layer-preview'), btnDownloadCredits: $('btn-download-credits'), creditsStatus: $('credits-status'),
   microToast: $('micro-toast'), stepsIndicator: $('steps-indicator'),
+  processingHome: $('processing-location-home'), processingEditor: $('processing-location-editor'),
+  btnExtractTerms: $('btn-extract-terms'), btnAddTerms: $('btn-add-terms'),
+  termCandidates: $('term-candidates'), termCandidatesStatus: $('term-candidates-status'),
 };
 
 const state = {
@@ -95,6 +99,7 @@ const state = {
   introLayers: (() => { try { return parseIntroLayers(localStorage.getItem('ai-subtitle:intro-layers') || '{}'); } catch { return normalizeIntroLayers(); } })(),
   effectLevel: (() => { try { return normalizeEffectLevel(localStorage.getItem('ai-subtitle:effect-level')); } catch { return 'standard'; } })(),
   templateId: (() => { try { return localStorage.getItem('ai-subtitle:template-id') || ''; } catch { return ''; } })(),
+  processingMode: '', termCandidates: [],
 };
 
 // 微互動回饋，輕量提示不擋操作，減少動態時只淡入淡出
@@ -383,6 +388,83 @@ els.btnClearRules.addEventListener('click', () => {
 function glossary() { return parseGlossary(els.glossary.value); }
 function glossaryEntries() { return parseGlossaryEntries(els.glossary.value); }
 function userRules() { return parseUserRules(els.deleteWords.value, els.replaceRules.value); }
+
+// 處理位置講清楚，首頁與辨識區同一份狀態，雲端失敗退本機時跟著改
+function renderProcessingLocation(mode) {
+  if (mode) state.processingMode = mode;
+  if (!state.processingMode) state.processingMode = cloudBase() ? 'cloud' : 'local';
+  const notice = processingLocationNotice({ cloudUrl: state.cloudUrl, mode: state.processingMode });
+  state.processingMode = notice.mode;
+  for (const el of [els.processingHome, els.processingEditor]) {
+    if (!el) continue;
+    el.innerHTML = '';
+    const strong = document.createElement('strong');
+    strong.textContent = notice.label;
+    el.append(strong, document.createTextNode(`，${notice.detail}`));
+    el.dataset.mode = notice.mode;
+  }
+  return notice;
+}
+function renderTermCandidates() {
+  if (!els.termCandidates) return;
+  els.termCandidates.innerHTML = '';
+  if (els.btnAddTerms) els.btnAddTerms.disabled = !state.termCandidates.length;
+  for (const item of state.termCandidates) {
+    const label = document.createElement('label');
+    label.className = 'term-candidate';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = item.term;
+    box.checked = true;
+    box.dataset.termCandidate = item.term;
+    const body = document.createElement('span');
+    const strong = document.createElement('strong');
+    strong.textContent = item.term;
+    const meta = document.createElement('span');
+    meta.className = 'term-meta';
+    meta.textContent = `${item.kind}，出現${item.count}次，${item.cueCount}句，例，${item.example || '無'}`;
+    body.append(strong, meta);
+    label.append(box, body);
+    els.termCandidates.appendChild(label);
+  }
+}
+els.btnExtractTerms?.addEventListener('click', () => {
+  if (!state.cues.length) {
+    state.termCandidates = [];
+    renderTermCandidates();
+    if (els.termCandidatesStatus) els.termCandidatesStatus.textContent = '還沒有字幕，先放字幕或產生字幕再萃取術語';
+    return;
+  }
+  state.termCandidates = extractTermCandidates(state.cues, glossaryEntries());
+  renderTermCandidates();
+  if (els.termCandidatesStatus) {
+    els.termCandidatesStatus.textContent = state.termCandidates.length
+      ? `找到${state.termCandidates.length}個術語候選，勾選後加入詞庫，翻譯保護與標示會生效`
+      : '找不到新的術語候選，已在詞庫的詞不會重複列';
+  }
+});
+els.btnAddTerms?.addEventListener('click', () => {
+  const checked = [...(els.termCandidates?.querySelectorAll('input[data-term-candidate]:checked') || [])]
+    .map((input) => input.value);
+  if (!checked.length) {
+    if (els.termCandidatesStatus) els.termCandidatesStatus.textContent = '先勾選要加入的術語';
+    return;
+  }
+  const merged = mergeGlossaryTerms(els.glossary.value, checked);
+  els.glossary.value = merged.text;
+  state.termCandidates = state.termCandidates.filter((item) => !checked.includes(item.term));
+  renderTermCandidates();
+  clearRulePreview();
+  refreshTranslationIssues();
+  renderCues();
+  renderIssues();
+  autosave();
+  if (els.termCandidatesStatus) {
+    els.termCandidatesStatus.textContent = merged.added
+      ? `已加入${merged.added}個術語到詞庫，之後翻譯會保護、校對會標示`
+      : '勾選的術語已在詞庫，沒有重複加入';
+  }
+});
 function translationTargets() {
   return normalizeTranslationTargets([
     els.langEn.checked ? 'en' : '',
@@ -1526,6 +1608,7 @@ async function startTranscription(fromBlock = 0, options = {}) {
   if (fromBlock > state.totalBlocks) fromBlock = state.totalBlocks;
   state.nextBlock = fromBlock;
   if (cloudBase()) {
+    renderProcessingLocation('cloud');
     const cloud = await cloudTranscribe(fromBlock);
     if (cloud.ok) {
       if (state.jobAuto) {
@@ -1549,6 +1632,7 @@ async function startTranscription(fromBlock = 0, options = {}) {
     fromBlock = cloud.nextBlock;
     state.nextBlock = fromBlock;
   }
+  renderProcessingLocation(cloudBase() ? 'fallback-local' : 'local');
   const worker = startWorker();
   const audioCopy = state.audioData.slice();
   const [modelId, mode] = els.model.value.split('|');
@@ -1669,20 +1753,24 @@ async function cloudFetch(path, body) {
   return data;
 }
 function cloudFallbackNote(err) {
+  renderProcessingLocation('fallback-local');
   setProgress(err?.code === 'quota' ? '雲端額度用完，改本機' : '雲端失敗，改本機', null);
 }
 els.cloudUrl.value = state.cloudUrl;
+renderProcessingLocation();
 els.btnSaveCloud.addEventListener('click', async () => {
   state.cloudUrl = els.cloudUrl.value.trim().replace(/\/+$/, '');
   try { localStorage.setItem('ai-subtitle:cloud-url', state.cloudUrl); } catch {}
-  if (!state.cloudUrl) { els.cloudStatus.textContent = '已清空，用本機'; return; }
+  if (!state.cloudUrl) { els.cloudStatus.textContent = '已清空，用本機'; renderProcessingLocation('local'); return; }
   els.cloudStatus.textContent = '檢查中';
   try {
     const res = await fetch(`${cloudBase()}/health`);
     const data = await res.json().catch(() => ({}));
     els.cloudStatus.textContent = res.ok && data.ok ? '雲端可用' : '雲端無回應';
+    renderProcessingLocation(res.ok && data.ok ? 'cloud' : 'fallback-local');
   } catch {
     els.cloudStatus.textContent = '雲端無回應';
+    renderProcessingLocation('fallback-local');
   }
 });
 
@@ -2706,12 +2794,12 @@ function renderIssues() {
       <p class="issue-original">${escapeHtml(cue ? cue.text : issue.original)}</p>
       ${issue.category === 'translation' ? `<p class="issue-meta">譯文：${escapeHtml(cue?.translations?.[issue.lang] || issue.translated || '未翻譯')}</p>` : ''}
       ${issue.backTranslation ? `<p class="issue-meta">回譯：${escapeHtml(issue.backTranslation)}</p>` : ''}
-      ${issue.suggestion ? `<p class="issue-meta">→${escapeHtml(issue.suggestion)}</p>` : ''}
+      ${issue.suggestion ? `<p class="issue-meta${issue.category === 'translation' ? ' issue-reflection' : ''}">${issue.category === 'translation' ? '反思建議，' : '→'}${escapeHtml(issue.suggestion)}</p>` : ''}
       <p class="issue-meta">${escapeHtml(issue.reason)}</p>
       <div class="issue-actions">
         <button class="small" data-act="keep">保留</button>
         ${issue.category === 'translation' ? '<button class="small" data-act="retranslate">重翻</button>' : ''}
-        ${issue.suggestion || issue.action === 'delete-cue' ? `<button class="small" data-act="apply">${issue.action === 'delete-cue' ? '刪整句' : '改建議'}</button>` : ''}
+        ${issue.suggestion || issue.action === 'delete-cue' ? `<button class="small" data-act="apply">${issue.action === 'delete-cue' ? '刪整句' : issue.category === 'translation' ? '套用反思建議' : '改建議'}</button>` : ''}
         <input type="text" placeholder="${issue.category === 'translation' ? '修改譯文' : '修改'}" value="">
         <button class="small" data-act="custom">套用</button>
         <button class="small" data-act="teacher">老師確認</button>
@@ -2729,7 +2817,16 @@ function renderIssues() {
           pushUndo('確認');
           if (!state.preTrimCues.length) state.preTrimCues = JSON.parse(JSON.stringify(state.cues));
           if (issue.action === 'delete-cue') state.cues = state.cues.filter((c) => c.id !== cue.id);
-          else { cue.text = cleanCueText(issue.suggestion); markTranslationsStale([cue]); refreshTranslationIssues(); }
+          else if (issue.category === 'translation') {
+            cue.translations = cue.translations || {};
+            cue.translationStatus = cue.translationStatus || {};
+            cue.translationChecks = cue.translationChecks || {};
+            cue.translations[issue.lang] = cleanTranslationText(issue.suggestion, issue.lang);
+            const checks = validateTranslation(cue.text, cue.translations[issue.lang], issue.lang, glossaryEntries());
+            cue.translationChecks[issue.lang] = checks;
+            cue.translationStatus[issue.lang] = checks.length ? 'check' : 'ok';
+            refreshTranslationIssues();
+          } else { cue.text = cleanCueText(issue.suggestion); markTranslationsStale([cue]); refreshTranslationIssues(); }
           issue.status = 'applied';
           renderCues();
         } else if (act === 'custom' && cue) {

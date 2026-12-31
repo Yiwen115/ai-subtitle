@@ -1236,3 +1236,14 @@ body.just-finished #progress-bar{box-shadow:0 0 0 3px var(--accent)}
  .wizard.drop-success{animation:none}
  #intro-overlay[data-effect="bold"].playing .intro-logo{animation:none}
 }
+
+/* 處理位置與術語候選，資訊清楚不搶主流程 */
+.processing-location{margin:10px 0 0;padding:10px 12px;border:1px solid var(--line,#333);border-left:3px solid #ffd21f;font-size:13.5px;line-height:1.6;color:var(--muted-2,#aeb0ba)}
+.processing-location strong{color:#ffd21f;font-weight:800}
+.wizard .processing-location{margin:0 0 14px;background:rgba(255,210,31,.06)}
+.term-candidates{display:grid;gap:0;margin:6px 0 12px}
+.term-candidate{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:start;padding:10px 0;border-bottom:1px solid var(--line,#333);cursor:pointer}
+.term-candidate input{width:20px;height:20px;margin-top:2px;accent-color:#ffd21f}
+.term-candidate strong{font-size:15px}
+.term-candidate .term-meta{display:block;color:var(--muted-2,#aeb0ba);font-size:12.5px;line-height:1.5;margin-top:2px;word-break:break-word}
+.issue-reflection{border-left:3px solid #ffd21f;padding-left:10px}

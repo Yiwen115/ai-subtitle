@@ -2986,6 +2986,203 @@ export function powerDirectorMcpInstructionFile(options = {}) {
   return { filename: `${base}-威力導演MCP指令檔.md`, text: '\ufeff' + lines.join('\n') + '\n' };
 }
 
+// ---------- 剪輯風格Skill：從參考字幕學到的風格檔案，可套用、可匯出帶走 ----------
+// 來源是reference-model.json的統計與詞庫，不是大模型訓練，也不整包放原始字幕
+function cueStyleStats(cues = []) {
+  const texts = (cues || []).map((cue) => cleanCueText(String(cue?.text || '').replace(/\n+/g, ''))).filter(Boolean);
+  const lengths = texts.map((text) => [...text].length);
+  const total = lengths.reduce((sum, n) => sum + n, 0);
+  const pct = (count) => texts.length ? Math.round(count / texts.length * 1000) / 10 : 0;
+  return {
+    cueCount: texts.length,
+    avgChars: texts.length ? Math.round(total / texts.length * 100) / 100 : 0,
+    pct8to14: pct(lengths.filter((n) => n >= 8 && n <= 14).length),
+    pctOver15: pct(lengths.filter((n) => n > MAX_CHINESE_LINE_CHARS).length),
+    over15Count: lengths.filter((n) => n > MAX_CHINESE_LINE_CHARS).length,
+  };
+}
+export function editingStyleProfile(modelOrCues, maybeCues = []) {
+  const model = Array.isArray(modelOrCues) ? referenceModel : (modelOrCues || referenceModel);
+  const cues = Array.isArray(modelOrCues) ? modelOrCues : maybeCues;
+  const meta = model?.meta || {};
+  const seg = model?.segmentation || {};
+  const glossary = [...(model?.glossary || [])]
+    .filter((g) => g?.term)
+    .sort((a, b) => (b.freq || 0) - (a.freq || 0));
+  return {
+    name: '參考字幕剪輯風格',
+    skillName: 'ai-subtitle-editing-style',
+    learned: Boolean(model?.meta?.zhCues),
+    source: {
+      zhFiles: meta.zhFiles || 0, enFiles: meta.enFiles || 0, thFiles: meta.thFiles || 0,
+      zhCues: meta.zhCues || 0, pairedZhFiles: meta.pairedZhFiles || 0,
+      note: meta.note || '統計邊界模型加詞庫與翻譯記憶，不是大模型訓練',
+    },
+    segmentation: {
+      targetChars: seg.targetChars || 10,
+      preferredMin: seg.preferredMin || 8,
+      preferredMax: seg.preferredMax || 14,
+      maxChars: seg.maxChars || MAX_CHINESE_LINE_CHARS,
+      avgChars: meta.avgCueChars || 9.85,
+      medianChars: meta.medianCueChars || 10,
+      pct8to14: meta.pct8to14 || 61.1,
+      pctOver15: meta.pctOver15 || 6.1,
+      commonStarts: (seg.commonStarts || []).slice(0, 12),
+    },
+    filler: {
+      deleteWords: [...DEFAULT_DELETE_WORDS],
+      keepCompounds: ['好多', '好像', '好看', '好好學習', '好不好', '好嗎', '好了'],
+      rule: '只刪單獨出現的贅詞，詞組裡的字不刪',
+    },
+    pacing: {
+      trimGapSeconds: AI_EDIT_GAP_SECONDS,
+      keepPaddingSeconds: AI_EDIT_KEEP_PADDING_SECONDS,
+      displayBridgeGapSeconds: DISPLAY_BRIDGE_GAP_SECONDS,
+      displayMinSeconds: DISPLAY_MIN_SECONDS,
+      rule: '長停頓剪中間、兩邊各留0.3秒，短空檔上一句留到下一句出現，字幕不閃爍',
+    },
+    cut: {
+      maxPartSeconds: PART_TARGET_SECONDS,
+      rule: '超過10分鐘平均分段不留短尾巴，切點優先教學邏輯與主題交界，其次句尾與靜音，不切句中，中英泰照同一個切點',
+    },
+    text: {
+      traditionalOnly: true,
+      noPeriod: true,
+      burnNoPunctuation: true,
+      rule: '全部強制繁體、不用句號，燒字幕預設無標點，英文與數字前後不加空格',
+    },
+    glossary: glossary.slice(0, 20),
+    glossaryCount: glossary.length,
+    corrections: (model?.corrections || []).slice(0, 17),
+    translationMemoryCount: (model?.translationMemory || []).length,
+    alignedRule: '中英泰已對齊的字幕不合併不重切，維持同句數同時間，中文長句匯出時逐行斷到15字內',
+    exportSpec: { ...EXPORT_VIDEO_SPEC },
+    current: cueStyleStats(cues),
+  };
+}
+export function editingStyleSummary(profile = editingStyleProfile()) {
+  const p = profile?.segmentation ? profile : editingStyleProfile(profile);
+  const lines = [
+    p.learned
+      ? `從${p.source.zhFiles}份中文、${p.source.enFiles}份英文、${p.source.thFiles}份泰文字幕學到，共${p.source.zhCues}句中文`
+      : '參考模型載入中，先用內建規則',
+    `斷句約${p.segmentation.targetChars}字一句，優先${p.segmentation.preferredMin}到${p.segmentation.preferredMax}字，最多${p.segmentation.maxChars}字，參考字幕平均${p.segmentation.avgChars}字`,
+    `去贅詞只刪單獨的${p.filler.deleteWords.join('、')}，${p.filler.keepCompounds.slice(0, 3).join('、')}不刪`,
+    p.pacing.rule,
+    p.cut.rule,
+    `詞庫${p.glossaryCount}個專有名詞，翻譯記憶${p.translationMemoryCount}句，同音修正只提醒不自動改`,
+  ];
+  if (p.current.cueCount) {
+    lines.push(`目前字幕${p.current.cueCount}句，平均${p.current.avgChars}字，${p.current.pct8to14}%落在8到14字，超過15字${p.current.over15Count}句`);
+  }
+  return lines;
+}
+export function applyEditingStyle(cues, glossary = [], rules = DEFAULT_USER_RULES, options = {}) {
+  const before = (cues || []).map((cue) => ({ ...cue, text: cleanCueText(String(cue.text || '').replace(/\n+/g, '')) })).filter((cue) => cue.text);
+  const profile = editingStyleProfile(options.model || null, before);
+  const aligned = !options.force && before.some((cue) => cue.translations && Object.values(cue.translations).some(Boolean));
+  const plan = userRulesPreview(before, rules, glossary);
+  let next;
+  if (aligned) {
+    const afterById = new Map(plan.items.map((item) => [item.cueId, item.after]));
+    next = before.map((cue) => {
+      const text = afterById.get(cue.id) || cue.text;
+      if (text === cue.text) return cue;
+      const translationStatus = { ...(cue.translationStatus || {}) };
+      for (const lang of Object.keys(cue.translations || {})) if (cue.translations[lang]) translationStatus[lang] = 'stale';
+      return { ...cue, text, translationStatus };
+    }).filter((cue) => cue.text);
+    next = segmentLongCues(next, glossary, { preserveAligned: true });
+  } else {
+    next = naturalSegmentCues(applyUserRules(before, plan), glossary, { force: true });
+  }
+  const stats = cueStyleStats(next);
+  return {
+    cues: next,
+    profile: { ...profile, current: stats },
+    beforeCount: before.length,
+    afterCount: next.length,
+    deletedCount: plan.deletedCount,
+    replacedCount: plan.replacedCount,
+    alignedPreserved: aligned,
+    avgChars: stats.avgChars,
+    over15Count: stats.over15Count,
+    summary: aligned
+      ? `已套用剪輯風格，保留中英泰對齊不重切，刪贅詞${plan.deletedCount}個，改中文的句子已標待重翻`
+      : `已套用剪輯風格，${before.length}句變${next.length}句，平均${stats.avgChars}字，刪贅詞${plan.deletedCount}個，可按復原`,
+  };
+}
+export function editingStyleSkillMarkdown(profileOrModel = null, options = {}) {
+  const p = profileOrModel?.segmentation ? profileOrModel : editingStyleProfile(profileOrModel, options.cues || []);
+  const glossaryLines = p.glossary.length
+    ? p.glossary.map((g) => `| ${g.term} | ${g.en || ''} | ${g.th || ''} |`)
+    : ['| （詞庫載入後補上） |  |  |'];
+  const correctionLines = p.corrections.length
+    ? p.corrections.map((c) => `- 聽到「${c.from}」先列確認清單，建議寫法「${c.to}」，不要自動改老師原話`)
+    : ['- 疑似同音聽錯只列確認清單，不自動改老師原話'];
+  const lines = [
+    '---',
+    `name: ${p.skillName}`,
+    'description: 照參考字幕學到的風格剪教學影片與上字幕，含自然斷句、排除法去贅詞、專有名詞詞庫、中英泰對照切上下集與匯出規格',
+    '---',
+    '',
+    `# ${p.name}`,
+    '',
+    p.learned
+      ? `這份風格從${p.source.zhFiles}份中文、${p.source.enFiles}份英文、${p.source.thFiles}份泰文參考字幕統計學到，中文共${p.source.zhCues}句，其中${p.source.pairedZhFiles}份有英泰配對`
+      : '這份風格先用內建規則，參考模型載入後數字會更新',
+    '它是統計邊界模型加詞庫與翻譯記憶，不是大模型訓練，不要宣稱訓練了完整模型',
+    '',
+    '## 工作流程',
+    '1 先看素材與既有字幕，分清中文基準、英文、泰文與影片，不要把不同影片的字幕混在一起',
+    '2 有字幕先套用本風格整理，沒有字幕才做語音辨識，辨識結果一律轉繁體再校對',
+    '3 自然斷句、排除法去贅詞、標專有名詞與疑似口誤，疑似問題集中列確認清單給人決定',
+    '4 需要切上下集時先推薦切點與理由，教學邏輯優先，確認後中英泰照同一個切點切，影片與字幕一起處理',
+    '5 匯出前驗收句數、時間遞增不重疊、繁體、斷句長度與第一句最後一句對齊，再交付成品與SRT',
+    '',
+    '## 斷句',
+    `- 約${p.segmentation.targetChars}字一句，優先${p.segmentation.preferredMin}到${p.segmentation.preferredMax}字，最多${p.segmentation.maxChars}字，參考字幕平均${p.segmentation.avgChars}字、中位數${p.segmentation.medianChars}字、${p.segmentation.pct8to14}%落在8到14字`,
+    '- 先把碎句接成完整語意再重切，斷點優先標點、轉折詞前、主詞前與完整詞組後，不切開專有名詞、數字單位與的字片語',
+    p.segmentation.commonStarts.length ? `- 常見句首有${p.segmentation.commonStarts.join('、')}，接下來這類開場詞可以獨立成句` : '- 接下來這類開場詞可以獨立成句',
+    `- ${p.alignedRule}`,
+    '- 重切後時間依原字幕字元位置比例分配，總起訖不變、不重疊，空檔不亂填滿',
+    '',
+    '## 去贅詞與文字',
+    `- 預設刪除詞，${p.filler.deleteWords.join('、')}`,
+    `- ${p.filler.rule}，例如單獨的好刪，${p.filler.keepCompounds.join('、')}不刪`,
+    `- ${p.text.rule}`,
+    '- 使用者自己決定要刪什麼與替換什麼，詞庫專有名詞整段保護，套用前能預覽、套用後能復原',
+    '',
+    '## 剪片節奏與切段',
+    `- ${p.pacing.rule}`,
+    `- ${p.cut.rule}`,
+    '- 片頭片尾各2.5秒，標題照詞組斷行不被切掉，可加品牌、Logo、背景音樂與額外片段，AI生圖失敗就老實改用字卡不假裝成功',
+    '',
+    '## 專有名詞與修正',
+    `- 詞庫共${p.glossaryCount}個詞，翻譯前保護專有名詞、數字、年份、單位與英文專名，翻譯記憶${p.translationMemoryCount}句先查精確命中`,
+    '',
+    '| 中文 | 英文 | 泰文 |',
+    '|---|---|---|',
+    ...glossaryLines,
+    '',
+    ...correctionLines,
+    '',
+    '## 翻譯與匯出',
+    '- 中英、中泰逐句對照，中文上譯文下，中文改了就標待重翻，不冒充已翻譯',
+    '- SRT用UTF-8 with BOM，檔名帶原影片名，一起模式字幕燒進影片另附SRT，分開模式乾淨影片與SRT分開下載',
+    `- 影片規格MP4 H.264 ${p.exportSpec.width}×${p.exportSpec.height} ${p.exportSpec.fps}fps ${Math.round(p.exportSpec.videoBitsPerSecond / 1000)}Kbps，瀏覽器不支援時才改WebM並明講`,
+    '- 威力導演優先匯入SRT，VTT與ASS匯不進去就回本站轉SRT，一起模式不要再匯SRT避免疊兩層',
+    '',
+    '## 邊界',
+    '- 只用免費工具，遇到付費步驟先停下說明，不綁卡不偷偷變付費',
+    '- 不偽造日期、會議、回饋、數據與成效，示意資料要標示，沒實測不宣稱已驗證或100%準確',
+    '- 老師口誤只標記提醒，改字幕不能修正原影片聲音，專有名詞講錯也要分清AI聽錯與老師口誤',
+    '- 網站不能直接控制使用者電腦裡的威力導演，要AI操作需另外安裝PowerDirector MCP server',
+  ];
+  return { filename: '剪輯風格-skill.md', text: '\ufeff' + lines.join('\n') + '\n' };
+}
+
+
 export const ASSISTANT_TOPICS = [
   'split', 'ai-edit', 'asr', 'translation', 'intro', 'assets', 'export',
   'sync', 'proof', 'issues', 'chapters', 'style', 'powerdirector',
@@ -3138,6 +3335,12 @@ export function assistantReply(question, cues, duration = 0, context = {}) {
   if (/分開模式|一起模式|燒字幕|燒進|乾淨影片/.test(q)) {
     return reply('一起模式是字幕燒進影片、另附SRT，適合直接上傳平台\n分開模式是乾淨影片完全不燒字幕、SRT另外下載，適合再進威力導演或摩課師平台掛字幕\n跟我說改分開模式或改一起模式，我直接幫妳切換',
     'export-mode', 'export', [{ id: 'separate', label: '影片字幕分開' }, { id: 'together', label: '字幕燒進影片' }]);
+  }
+  // 剪輯風格Skill
+  if (/剪輯風格|風格skill|風格Skill|skill|Skill/.test(q)) {
+    const profile = editingStyleProfile(cues);
+    return reply(`剪輯風格在素材面板裡，${editingStyleSummary(profile).slice(0, 3).join('，')}\n按套用風格會照這個節奏斷句與去贅詞並可復原，按下載Skill可以把整份風格帶去給其他AI用`,
+    'style-profile', 'style', [{ id: 'apply-style', label: '套用風格' }, { id: 'download-skill', label: '下載Skill' }, openTab('material', '去素材看風格卡')]);
   }
   // 字幕樣式
   if (/樣式|字體|字大小|字幕顏色|字幕位置|無標點|標點/.test(q)) {

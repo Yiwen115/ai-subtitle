@@ -1016,3 +1016,11 @@ mark.filler{background:rgba(255,255,255,.08);color:#b9b9c4;text-decoration:line-
 .part-export-row{gap:6px;padding-bottom:10px}
 .part-export-row .primary{min-height:44px;font-size:15px}
 .part-export-row button.small{width:auto}
+
+/* 剪輯風格Skill卡：細線分隔，不做卡片牆 */
+.style-card{display:grid;gap:6px;margin:4px 0 10px}
+.style-card p{margin:0;font-size:13px;line-height:1.55;color:#b9b9c4}
+.style-card p:first-child{color:#fff;font-weight:800;font-size:14px}
+.style-card .style-stats{display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 0;border-top:1px solid #333;border-bottom:1px solid #333;font-variant-numeric:tabular-nums}
+.style-card .style-stats span{font-size:12.5px;color:#b9b9c4}
+.style-card .style-stats strong{color:#ffd21f;font-size:15px}

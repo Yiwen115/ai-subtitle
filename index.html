@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1650">
-<link rel="modulepreload" href="lib.js?v=20261231-1650">
+<link rel="stylesheet" href="styles.css?v=20261231-1640">
+<link rel="modulepreload" href="lib.js?v=20261231-1640">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -111,6 +111,7 @@
       <button type="button" data-assistant-q="幫我切上下集">幫我切上下集</button>
       <button type="button" data-assistant-q="不要剪停頓">不要剪停頓</button>
       <button type="button" data-assistant-q="威力導演怎麼匯入SRT">威力導演怎麼接</button>
+      <button type="button" data-assistant-q="剪輯風格Skill">剪輯風格</button>
       <button type="button" data-assistant-q="現在怎麼了">現在怎麼了</button>
     </div>
     <div class="ai-assistant-log" id="assistant-log" aria-live="polite"></div>
@@ -168,6 +169,17 @@
       <div id="ai-plan" class="ai-plan" aria-live="polite"></div>
       <label class="check-label ai-trim"><input id="ai-trim-silence" type="checkbox" checked>剪停頓</label>
       <button id="btn-ai-export" class="big" disabled>匯出剪好影片+字幕</button>
+      <details class="fold more style-profile" open>
+        <summary>剪輯風格Skill</summary>
+        <div class="fold-body">
+          <div id="style-card" class="style-card" aria-live="polite"><p class="note">參考字幕風格載入中</p></div>
+          <div class="stack">
+            <button id="btn-apply-style" class="primary" disabled title="照參考字幕節奏斷句與去贅詞，可復原">套用風格</button>
+            <button id="btn-download-skill" title="下載SKILL.md，帶去給其他AI照這個風格剪">下載Skill</button>
+          </div>
+          <p id="style-status" class="note" role="status"></p>
+        </div>
+      </details>
       <details class="fold more">
         <summary>片頭片尾</summary>
         <div class="fold-body">
@@ -399,6 +411,6 @@
   <div class="splitter splitter-h" id="splitter-h" role="separator" aria-orientation="horizontal" aria-label="拖曳調整時間軸高度" tabindex="0" title="拖曳調整時間軸高度，雙擊重設"></div>
 </main>
 
-<script type="module" src="app.js?v=20261231-1650"></script>
+<script type="module" src="app.js?v=20261231-1640"></script>
 </body>
 </html>

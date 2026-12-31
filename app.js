@@ -17,12 +17,13 @@ import {
   normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, exportSummary, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, setReferenceModel, powerDirectorMcpGuide, powerDirectorMcpInstructionFile,
-} from './lib.js?v=20261231-1650';
+  editingStyleProfile, editingStyleSummary, applyEditingStyle, editingStyleSkillMarkdown,
+} from './lib.js?v=20261231-1640';
 
 const $ = (id) => document.getElementById(id);
 // 輕量參考模型：邊界機率、詞庫、修正、翻譯記憶，載不到就用內建規則
-fetch('reference-model.json?v=20261231-1650').then((r) => r.ok ? r.json() : null)
-  .then((model) => { if (model) setReferenceModel(model); }).catch(() => {});
+fetch('reference-model.json?v=20261231-1640').then((r) => r.ok ? r.json() : null)
+  .then((model) => { if (model) { setReferenceModel(model); renderStyleCard(); } }).catch(() => {});
 const els = {
   fileInput: $('file-input'), fileQueue: $('file-queue'), fileInfo: $('file-info'),
   model: $('model-select'), glossary: $('glossary-input'), importInput: $('import-input'),
@@ -58,6 +59,7 @@ const els = {
   assetMusic: $('asset-music-input'), musicVolume: $('music-volume'),
   assetClip: $('asset-clip-input'), assetList: $('asset-list'),
   previewEmpty: $('preview-empty'), mediaBinCount: $('media-bin-count'), timelineNote: $('timeline-note'),
+  styleCard: $('style-card'), btnApplyStyle: $('btn-apply-style'), btnDownloadSkill: $('btn-download-skill'), styleStatus: $('style-status'),
 };
 
 const state = {
@@ -1330,6 +1332,7 @@ function updateBusyButtons() {
   els.btnTranslate.disabled = busy || !state.cues.length || !translationTargets().length;
   $('btn-retranslate-all').disabled = busy || !state.cues.length || !translationTargets().length;
   $('btn-natural').disabled = busy || !state.cues.length;
+  if (els.btnApplyStyle) els.btnApplyStyle.disabled = busy || !state.cues.length;
   els.btnTranscribe.disabled = busy || !state.currentFile;
   els.btnCancel.disabled = !busy;
   els.btnContinue.disabled = busy || !(state.autoPaused || state.translationPaused || (state.nextBlock > 0 && state.nextBlock < state.totalBlocks));
@@ -3239,6 +3242,7 @@ els.btnExportVideo.addEventListener('click', () => exportBurnedVideo());
 els.btnCancelVideo.addEventListener('click', () => { state.cancelVideoExport = true; });
 
 function renderAll() {
+  renderStyleCard();
   renderParts();
   renderCues();
   renderIssues();
@@ -3518,6 +3522,59 @@ function openEditorTab(tab) {
   if (document.body.classList.contains('wizard-mode')) wizardEls.toggle?.click();
   if (tab) setMobileTab(tab);
 }
+
+// ---------- 剪輯風格Skill：風格卡、套用、下載SKILL.md ----------
+function renderStyleCard() {
+  if (!els.styleCard) return;
+  const profile = editingStyleProfile(state.cues);
+  const lines = editingStyleSummary(profile);
+  els.styleCard.innerHTML = '';
+  const title = document.createElement('p');
+  title.textContent = profile.learned ? `${profile.name}，已從參考字幕學好` : `${profile.name}，載入中`;
+  els.styleCard.appendChild(title);
+  const stats = document.createElement('div');
+  stats.className = 'style-stats';
+  const stat = (value, label) => {
+    const span = document.createElement('span');
+    const strong = document.createElement('strong'); strong.textContent = value;
+    span.append(strong, ` ${label}`); stats.appendChild(span);
+  };
+  stat(`${profile.segmentation.avgChars}字`, '平均一句');
+  stat(`${profile.segmentation.preferredMin}-${profile.segmentation.preferredMax}字`, '優先長度');
+  stat(`${profile.glossaryCount}個`, '專有名詞');
+  stat(`${profile.translationMemoryCount}句`, '翻譯記憶');
+  els.styleCard.appendChild(stats);
+  for (const line of lines.slice(1)) {
+    const p = document.createElement('p'); p.textContent = line; els.styleCard.appendChild(p);
+  }
+  if (els.btnApplyStyle) els.btnApplyStyle.disabled = !state.cues.length || state.autoRunning || state.transcribing || state.translating;
+}
+function applyStyleProfile() {
+  if (!state.cues.length) { if (els.styleStatus) els.styleStatus.textContent = '先放影片產生字幕，或匯入字幕再套用風格'; return null; }
+  pushUndo('套用剪輯風格');
+  const result = applyEditingStyle(state.cues, glossary(), userRules());
+  state.cues = result.cues;
+  state.issues = [
+    ...detectIssues(state.cues, glossary()),
+    ...translationCheckIssues(state.cues, translationTargets(), glossaryEntries()),
+  ];
+  if (els.styleStatus) els.styleStatus.textContent = result.summary;
+  setCueStatus(result.summary);
+  setProgress(result.summary, 1);
+  syncCurrentResult();
+  renderAll();
+  autosave();
+  return result;
+}
+function downloadStyleSkill() {
+  const file = editingStyleSkillMarkdown(editingStyleProfile(state.cues));
+  download(new Blob([file.text], { type: 'text/markdown;charset=utf-8' }), file.filename);
+  if (els.styleStatus) els.styleStatus.textContent = `已下載${file.filename}，給其他AI看就能照這個風格剪`;
+  return file;
+}
+els.btnApplyStyle?.addEventListener('click', () => applyStyleProfile());
+els.btnDownloadSkill?.addEventListener('click', () => downloadStyleSkill());
+
 function downloadPowerDirectorMcpFile() {
   const rec = currentRecommendation();
   const cut = els.alignedCut?.value ? parseClock(els.alignedCut.value) : rec?.cut;
@@ -3553,6 +3610,8 @@ function applyAssistantAction(action, quiet = false) {
   else if (action.id === 'ask-cut') askAssistant('切哪裡好');
   else if (action.id === 'ask-status') askAssistant('現在怎麼了');
   else if (action.id === 'ask-how') askAssistant('怎麼操作');
+  else if (action.id === 'apply-style') { openEditorTab('material'); const r = applyStyleProfile(); if (!quiet) assistantSay(r ? r.summary : '先放影片或字幕，我再幫妳套用風格'); }
+  else if (action.id === 'download-skill') { downloadStyleSkill(); if (!quiet) assistantSay('Skill下載好了，裡面有斷句、去贅詞、詞庫、切段與匯出規格'); }
   else if (action.id === 'open-editor') openEditorTab(action.tab);
   else if (action.id === 'ai-edit') { openEditorTab('material'); renderAiPlan(); }
   else if (action.id === 'ai-intro') clickIfReady(els.btnAiIntro, 'material', '片頭區在素材裡，點AI產生片頭片尾就好');

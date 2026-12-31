@@ -19,7 +19,7 @@ import {
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, powerDirectorMcpGuide, powerDirectorMcpInstructionFile, ASSISTANT_TOPICS, normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
-  setReferenceModel, referenceTranslationMemoryLookup, referenceCorrectionSuggestions, shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
+  setReferenceModel, referenceTranslationMemoryLookup, referenceCorrectionSuggestions, editingStyleProfile, editingStyleSummary, applyEditingStyle, editingStyleSkillMarkdown, shiftCues, estimateSyncOffset, estimateSyncOffsetFromSamples, cuesToAss, assDownload, convertSubtitleFormat, parseAss, parseSubtitleFile, SUBTITLE_STYLE_PRESETS, subtitleStylePreset,
 } from './lib.js';
 
 let passed = 0;
@@ -1069,8 +1069,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1650'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1650"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1640'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1640"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1493,7 +1493,7 @@ check('參考模型斷句詞庫修正翻譯記憶與三語對齊', () => {
   assert.equal(naturalSegmentCues(aligned, []).length, 2, '對齊句不合併重切');
   assert.ok(wrapChineseText(aligned[0].text).split('\n').every((l) => [...l].length <= 15), '長句匯出逐行15字');
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes("fetch('reference-model.json?v=20261231-1650')"), '網站載入模型');
+  assert.ok(app.includes("fetch('reference-model.json?v=20261231-1640')"), '網站載入模型');
   assert.ok(app.includes('preserveAligned'), '對照軌存在時保留對齊');
 });
 
@@ -1562,4 +1562,61 @@ check('鍵盤校對拆合、專有名詞標示、一鍵去贅詞、匯出說明'
   }
   assert.ok(css.includes('.cue-row:focus-within .cue-actions'), '動作鈕編輯時才出現');
   assert.ok(css.includes('mark.near'), '疑聽錯標示樣式');
+});
+
+check('剪輯風格Skill，風格卡資料、套用風格、匯出SKILL.md', () => {
+  const model = JSON.parse(readFileSync(new URL('./reference-model.json', import.meta.url), 'utf8'));
+  setReferenceModel(model);
+  const profile = editingStyleProfile(model, [
+    { id: 'a', start: 0, end: 4, text: '好，我們今天要介紹水下文化資產的價值與調查結果' },
+    { id: 'b', start: 4, end: 8, text: '好多同學都覺得好像很難' },
+  ]);
+  assert.equal(profile.learned, true);
+  assert.ok(profile.source.zhCues > 10000 && profile.source.zhFiles >= 50, '風格來源是參考字幕');
+  assert.equal(profile.segmentation.targetChars, 10);
+  assert.equal(profile.segmentation.maxChars, 15);
+  assert.ok(profile.glossaryCount >= 40 && profile.translationMemoryCount >= 100);
+  assert.ok(profile.current.over15Count >= 1, '目前字幕長句有被看出來');
+  const lines = editingStyleSummary(profile);
+  assert.ok(lines[0].includes('學到') && lines.some((x) => x.includes('好多') && x.includes('不刪')), lines.join('／'));
+  // 套用：單獨好刪、好多好像保留、長句自然斷到15字內、時間不重疊
+  const applied = applyEditingStyle([
+    { id: 'a', start: 0, end: 8, text: '好，我們今天要介紹水下文化資產的價值與調查結果。' },
+    { id: 'b', start: 8, end: 12, text: '好多同學都覺得好像很難' },
+  ], ['水下文化資產'], parseUserRules('嗯\n啊\n呃\n欸\n好', ''));
+  assert.ok(applied.cues.every((c) => [...c.text].length <= 15), applied.cues.map((c) => c.text).join('／'));
+  assert.ok(!applied.cues.some((c) => c.text.startsWith('好，') || c.text === '好'), '單獨好刪掉');
+  assert.ok(applied.cues.some((c) => c.text.includes('好多') && c.text.includes('好像')), '好多好像保留');
+  assert.ok(!applied.cues.some((c) => c.text.includes('。')), '不用句號');
+  assert.equal(applied.deletedCount, 1);
+  for (let i = 1; i < applied.cues.length; i++) assert.ok(applied.cues[i].start >= applied.cues[i - 1].end - 0.001, '不重疊');
+  // 已對齊中英泰不重切，改中文標待重翻
+  const aligned = applyEditingStyle([
+    { id: 'x', start: 0, end: 6, text: '好，這些活動包括運輸貿易戰爭等等這些活動呢', translations: { en: 'These activities', th: 'กิจกรรม' } },
+  ], [], parseUserRules('好', ''));
+  assert.equal(aligned.alignedPreserved, true);
+  assert.equal(aligned.cues.length, 1, '對齊句不拆');
+  assert.equal(aligned.cues[0].translations.en, 'These activities');
+  assert.equal(aligned.cues[0].translationStatus.en, 'stale', '改中文標待重翻');
+  // 匯出SKILL.md
+  const file = editingStyleSkillMarkdown(profile);
+  assert.equal(file.filename, '剪輯風格-skill.md');
+  assert.ok(file.text.startsWith('\ufeff---\nname: ai-subtitle-editing-style'), 'frontmatter');
+  for (const needle of ['## 工作流程', '約10字一句', '好多', '水下文化資產', 'UTF-8 with BOM', '不是大模型訓練', '只用免費工具', 'PowerDirector MCP']) {
+    assert.ok(file.text.includes(needle), `SKILL.md要有${needle}`);
+  }
+  assert.ok(!file.text.includes('。'), 'Skill不用句號');
+  // 助手與介面接線
+  const reply = assistantReply('剪輯風格Skill', [], 0, {});
+  assert.ok(reply.text.includes('套用風格') && reply.actions.some((a) => a.id === 'download-skill'), reply.text);
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  for (const needle of ['renderStyleCard()', 'applyEditingStyle(state.cues, glossary(), userRules())', 'editingStyleSkillMarkdown(editingStyleProfile(state.cues))', "action.id === 'apply-style'"]) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+  for (const needle of ['剪輯風格Skill', 'id="style-card"', 'id="btn-apply-style"', 'id="btn-download-skill"']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+  assert.ok(css.includes('.style-card .style-stats'), '風格卡樣式');
 });

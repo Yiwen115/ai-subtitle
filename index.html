@@ -6,8 +6,9 @@
 <meta name="theme-color" content="#08080a">
 <meta name="description" content="免費AI字幕，上字幕與中英泰對照切片，繁體字幕自然斷句">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-2030">
-<link rel="modulepreload" href="lib.js?v=20261231-2030">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2308080a'/%3E%3Cpath d='M26 18l20 14-20 14z' fill='%23ffd21f'/%3E%3Crect x='14' y='48' width='36' height='5' rx='2' fill='%23ffd21f'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css?v=20270101-0100">
+<link rel="modulepreload" href="lib.js?v=20270101-0100">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -50,6 +51,7 @@
     <button type="button" class="entry-btn" data-entry="slice" aria-pressed="false"><strong data-i18n="entrySlice">切片</strong><span data-i18n="entrySliceDesc">中英泰對照，自然切上下集</span></button>
   </nav>
   <p class="wizard-status" id="block-desc">放影片，AI產生繁體字幕，也可以套用現有中英泰字幕</p>
+  <p class="processing-location" id="processing-location-home" role="status"></p>
   <ol class="wizard-steps">
     <li class="wizard-card" id="wizard-step-1">
       <div class="wizard-num">1</div>
@@ -257,6 +259,7 @@
       <details class="fold more">
         <summary>更多</summary>
         <div class="fold-body">
+          <p class="processing-location" id="processing-location-editor" role="status"></p>
           <label class="field-label" for="model-select">模型</label>
           <select id="model-select">
             <option value="Xenova/whisper-base">快速版</option>
@@ -279,6 +282,12 @@
           <div id="filler-preview" class="preview-list"></div>
           <label class="field-label" for="glossary-input">詞庫</label>
           <textarea id="glossary-input" rows="4" placeholder="一行一個"></textarea>
+          <div class="stack">
+            <button id="btn-extract-terms" type="button">從字幕萃取術語</button>
+            <button id="btn-add-terms" type="button" class="primary" disabled>加入勾選術語到詞庫</button>
+          </div>
+          <p id="term-candidates-status" class="note" role="status"></p>
+          <div id="term-candidates" class="term-candidates" aria-label="術語候選清單"></div>
           <label class="field-label" for="delete-words-input">刪除詞</label>
           <textarea id="delete-words-input" rows="4" placeholder="一行一個"></textarea>
           <label class="field-label" for="replace-rules-input">替換</label>
@@ -483,6 +492,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=20261231-2030"></script>
+<script type="module" src="app.js?v=20270101-0100"></script>
 </body>
 </html>

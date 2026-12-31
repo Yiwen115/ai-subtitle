@@ -1012,8 +1012,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1430'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1430"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1445'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1445"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1030,7 +1030,7 @@ check('OvO兩入口上字幕切片與語言切換', () => {
   assert.ok(app.includes('setDemoPlayhead') && app.includes('pointerdown'), '示範時間軸可拖曳');
   assert.ok(app.includes('setUiLang') && app.includes('entryCaptionDesc'), 'zh/en/th語言切換');
   assert.ok(css.includes('--accent:#ffd21f'), '字幕黃強調色');
-  assert.ok(css.includes('grid-template-areas:"preview transcript" "tools transcript" "timeline timeline"'), '預覽左逐字稿右時間軸底');
+  assert.ok(css.includes('grid-template-areas:"rail center inspector" "timeline timeline timeline"'), '左圖示欄中預覽右逐字稿底時間軸');
   assert.ok(html.indexOf('workspace-timeline') > html.indexOf('panel-right'), '時間軸在工作區底部');
   assert.ok(html.includes('<details class="ai-assistant"'), 'AI助手內嵌不是獨立入口');
 });
@@ -1061,6 +1061,27 @@ check('推薦切點與AI助手掃描目前狀態', () => {
   assert.ok(app.includes("cloudFetch('/generate'"), '雲端生成只作可選補充');
 });
 
+check('剪輯軟體版面左欄中預覽右逐字稿底多軌頂匯出', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  const readme = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
+  const rail = html.indexOf('editor-rail');
+  assert.ok(rail > html.indexOf('<main class="editor">') && rail < html.indexOf('panel-center'), '圖示欄在編輯區左邊');
+  for (const label of ['素材','字幕','確認','匯出']) assert.ok(html.slice(rail, rail + 1400).includes(label), label);
+  assert.ok(html.includes('class="primary top-export"') && html.includes('>匯出</button>'), '頂欄匯出');
+  assert.ok(html.includes('free-badge') && html.includes('>免費</span>'), '免費標示');
+  assert.ok(html.indexOf('data-track="video"') < html.indexOf('data-track="subtitle"')
+    && html.indexOf('data-track="subtitle"') < html.indexOf('data-track="audio"'), '多軌順序影片字幕聲音');
+  assert.ok(css.includes('grid-template-areas:"rail center inspector" "timeline timeline timeline"'));
+  assert.ok(css.includes('body[data-tab="material"] .panel-right{display:none}'), '圖示欄切換檢查器');
+  assert.ok(app.includes('if (y >= 48 && y < 86)'), '字幕軌可拖');
+  assert.ok(app.includes('alignedCueFor') && app.includes('data-aligned-index'), '中英泰同畫面逐句編輯');
+  assert.ok(app.includes('推薦切點 ${formatClock(rec.cut)}'), '推薦切點畫在時間軸');
+  assert.ok(css.includes('.ai-assistant{position:fixed!important'), '浮動AI助手');
+  assert.ok(readme.includes('OpenReel') && readme.includes('ComeCut') && readme.includes('只借'), '開源只借概念');
+});
+
 await Promise.all(pendingChecks);
 console.log(`\n全部${passed}項測試通過`);
 
@@ -1078,7 +1099,7 @@ check('AI助手不重複回覆與浮動按鈕',()=>{
   assert.ok(css.includes('.ai-assistant{position:fixed!important;right:20px;bottom:20px'));
   assert.ok(css.includes('.ai-assistant[open]'));
 });
-check('編輯頁淺色短版無大片黑',()=>{const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');assert.ok(css.includes('body:not(.wizard-mode){background:#f4f4f1'));assert.ok(css.includes('.preview-wrap{aspect-ratio:16/9;max-height:48vh'));assert.ok(css.includes('grid-template-areas:"preview transcript" "tools transcript" "timeline timeline"'));});
+check('編輯頁淺色短版無大片黑',()=>{const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');assert.ok(css.includes('body:not(.wizard-mode){background:#f4f4f1'));assert.ok(css.includes('.preview-wrap{aspect-ratio:16/9;max-height:48vh'));assert.ok(css.includes('grid-template-areas:"rail center inspector" "timeline timeline timeline"'));});
 
 check('YouTube連結嵌入與字幕抓取不假裝下載',()=>{
   assert.equal(parseYouTubeId('https://youtu.be/dQw4w9WgXcQ'),'dQw4w9WgXcQ');

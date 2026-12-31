@@ -15,7 +15,7 @@ import {
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, parseYouTubeId,
-} from './lib.js?v=20261231-1430';
+} from './lib.js?v=20261231-1445';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -94,7 +94,7 @@ document.querySelectorAll('[data-step-link]').forEach((a) => {
     if (a.dataset.gotoTab) setMobileTab(a.dataset.gotoTab);
   });
 });
-// 手機底部切換：一次只看一個面板，不一整排擠在一起
+// 左側圖示欄切換右側檢查器，手機改底部欄，一次只看一個面板
 function setMobileTab(tab) {
   document.body.dataset.tab = tab;
   document.querySelectorAll('.tabbar [data-tab]').forEach((b) => {
@@ -982,69 +982,69 @@ function drawWaveform() {
   const canvas = els.waveform;
   if (!canvas) return;
   const width = canvas.clientWidth || 600;
-  const height = 150;
+  const height = 132;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   if (canvas.width !== Math.round(width * dpr)) { canvas.width = Math.round(width * dpr); canvas.height = height * dpr; }
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const { start, span, duration } = waveView();
   const xOf = (t) => (t - start) / span * width;
-  // 軌道底色：尺規20、影片34、聲音52、字幕44
-  ctx.fillStyle = '#23262c'; ctx.fillRect(0, 0, width, 20);
-  ctx.fillStyle = '#26313d'; ctx.fillRect(0, 20, width, 34);
-  ctx.fillStyle = '#26332a'; ctx.fillRect(0, 54, width, 52);
-  ctx.fillStyle = '#332e22'; ctx.fillRect(0, 106, width, 44);
-  ctx.strokeStyle = '#3d434e';
-  [20, 54, 106].forEach((y) => { ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(width, y + 0.5); ctx.stroke(); });
+  // 軌道底色：尺規18、影片30、字幕38、聲音46
+  ctx.fillStyle = '#eeeeea'; ctx.fillRect(0, 0, width, 18);
+  ctx.fillStyle = '#f7f7f4'; ctx.fillRect(0, 18, width, 30);
+  ctx.fillStyle = '#fff8d6'; ctx.fillRect(0, 48, width, 38);
+  ctx.fillStyle = '#f2f2ee'; ctx.fillRect(0, 86, width, 46);
+  ctx.strokeStyle = '#d8d8d2';
+  [18, 48, 86].forEach((y) => { ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(width, y + 0.5); ctx.stroke(); });
   // 尺規
-  ctx.fillStyle = '#9aa3af'; ctx.strokeStyle = '#4a515e'; ctx.font = '11px sans-serif';
+  ctx.fillStyle = '#666'; ctx.strokeStyle = '#bbb'; ctx.font = '11px sans-serif';
   const tick = span <= 30 ? 5 : span <= 90 ? 10 : span <= 240 ? 30 : 60;
   for (let t = Math.ceil(start / tick) * tick; t <= start + span; t += tick) {
     const x = xOf(t);
-    ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, 20); ctx.stroke();
-    ctx.fillText(formatClock(t), x + 3, 14);
+    ctx.beginPath(); ctx.moveTo(x, 7); ctx.lineTo(x, 18); ctx.stroke();
+    ctx.fillText(formatClock(t), x + 3, 13);
   }
   // 影片軌：整支素材塊
   if (duration > 0) {
     const vx = Math.max(0, xOf(0));
     const vw = Math.min(width, xOf(duration)) - vx;
     if (vw > 2) {
-      ctx.fillStyle = '#33506b'; ctx.fillRect(vx, 25, vw, 24);
-      ctx.strokeStyle = '#5b84a8'; ctx.strokeRect(vx + 0.5, 25.5, Math.max(2, vw - 1), 23);
-      ctx.fillStyle = '#cfe6f5'; ctx.font = '11px sans-serif';
+      ctx.fillStyle = '#191919'; ctx.fillRect(vx, 22, vw, 22);
+      ctx.strokeStyle = '#191919'; ctx.strokeRect(vx + 0.5, 22.5, Math.max(2, vw - 1), 21);
+      ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif';
       const name = state.currentFile ? state.currentFile.name : '影片';
-      if (vw > 60) ctx.fillText(name.slice(0, Math.floor(vw / 8)), vx + 6, 41);
+      if (vw > 60) ctx.fillText(name.slice(0, Math.floor(vw / 8)), vx + 6, 37);
     }
   }
-  // 聲音軌波形（無音訊時只剩中線，字幕塊仍可拖）
-  if (state.peaks && state.peaks.length) {
-    ctx.strokeStyle = '#7fc98a'; ctx.beginPath();
-    for (let x = 0; x < width; x++) {
-      const t = start + x / width * span;
-      const idx = Math.min(state.peaks.length - 1, Math.max(0, Math.floor(t / duration * state.peaks.length)));
-      const amp = Math.max(0.02, state.peaks[idx]) * 23;
-      ctx.moveTo(x + 0.5, 80 - amp); ctx.lineTo(x + 0.5, 80 + amp);
-    }
-    ctx.stroke();
-  } else {
-    ctx.strokeStyle = '#4a5a4e'; ctx.beginPath(); ctx.moveTo(0, 80); ctx.lineTo(width, 80); ctx.stroke();
-  }
-  // 字幕軌字幕塊
+  // 字幕軌字幕塊，可拖曳改時間
   const active = displayCueAt(state.cues, els.video.currentTime || 0);
   state.cues.forEach((cue, i) => {
     if (cue.end < start || cue.start > start + span) return;
     const x = Math.max(0, xOf(cue.start));
     const w = Math.max(3, Math.min(width, xOf(cue.end)) - x);
     const isActive = active && cue.id === active.id;
-    ctx.fillStyle = isActive ? '#2f9e8f' : '#8a6d35';
-    ctx.strokeStyle = isActive ? '#7fe3d2' : '#c9a45c';
-    ctx.fillRect(x, 112, w, 32); ctx.strokeRect(x + 0.5, 112.5, Math.max(2, w - 1), 31);
+    ctx.fillStyle = isActive ? '#191919' : '#ffd21f';
+    ctx.strokeStyle = '#191919';
+    ctx.fillRect(x, 53, w, 28); ctx.strokeRect(x + 0.5, 53.5, Math.max(2, w - 1), 27);
     if (w > 26) {
-      ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif';
+      ctx.fillStyle = isActive ? '#ffd21f' : '#191919'; ctx.font = '11px sans-serif';
       const label = `${i + 1} ${cue.text || ''}`;
-      ctx.fillText(label.slice(0, Math.max(2, Math.floor((w - 8) / 11))), x + 5, 132);
+      ctx.fillText(label.slice(0, Math.max(2, Math.floor((w - 8) / 11))), x + 5, 71);
     }
   });
+  // 聲音軌波形，無音訊時只剩中線
+  if (state.peaks && state.peaks.length) {
+    ctx.strokeStyle = '#555'; ctx.beginPath();
+    for (let x = 0; x < width; x++) {
+      const t = start + x / width * span;
+      const idx = Math.min(state.peaks.length - 1, Math.max(0, Math.floor(t / duration * state.peaks.length)));
+      const amp = Math.max(0.02, state.peaks[idx]) * 20;
+      ctx.moveTo(x + 0.5, 109 - amp); ctx.lineTo(x + 0.5, 109 + amp);
+    }
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = '#bbb'; ctx.beginPath(); ctx.moveTo(0, 109); ctx.lineTo(width, 109); ctx.stroke();
+  }
   // 自然切段線
   currentParts().slice(1).forEach((part) => {
     const x = xOf(part.start);
@@ -1052,8 +1052,20 @@ function drawWaveform() {
     ctx.strokeStyle = '#f5c542'; ctx.setLineDash([4, 3]);
     ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = '#f5c542'; ctx.font = '11px sans-serif';
-    ctx.fillText(`第${part.index}段`, x + 4, 34);
+    ctx.fillText(`第${part.index}段`, x + 4, 32);
   });
+  // AI推薦切點，中英泰照同一個切點
+  const rec = state.cues.length ? currentRecommendation() : null;
+  if (rec) {
+    const rx = xOf(rec.cut);
+    if (rx >= 0 && rx <= width) {
+      ctx.strokeStyle = '#111'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+      ctx.beginPath(); ctx.moveTo(rx, 18); ctx.lineTo(rx, height); ctx.stroke();
+      ctx.setLineDash([]); ctx.lineWidth = 1;
+      ctx.fillStyle = '#111'; ctx.font = 'bold 11px sans-serif';
+      ctx.fillText(`推薦切點 ${formatClock(rec.cut)}`, Math.min(width - 92, rx + 5), 32);
+    }
+  }
   // 播放頭
   const px = xOf(els.video.currentTime || 0);
   if (px >= 0 && px <= width) {
@@ -1076,7 +1088,7 @@ els.waveform.addEventListener('pointerdown', (event) => {
   const { time, x, y, width } = waveTimeAt(event);
   const { start, span } = waveView();
   let hit = null;
-  if (y >= 106) {
+  if (y >= 48 && y < 86) {
     state.cues.forEach((cue, i) => {
       const x1 = (cue.start - start) / span * width;
       const x2 = (cue.end - start) / span * width;
@@ -1879,6 +1891,17 @@ function highlightHtml(text) {
     return `<mark class="${seg.mark}" title="${seg.label}">${escaped}</mark>`;
   }).join('');
 }
+function alignedCueFor(lang, cue, index) {
+  const track = state.alignedTracks[lang]?.cues;
+  if (!track?.length) return null;
+  if (track.length === state.cues.length && track[index]) return { cue: track[index], index };
+  let best = null;
+  track.forEach((c, idx) => {
+    const d = Math.abs(c.start - cue.start);
+    if (d <= 1 && (!best || d < best.d)) best = { cue: c, index: idx, d };
+  });
+  return best;
+}
 function renderCues() {
   convertAllTraditional();
   const has = state.cues.length > 0;
@@ -1905,14 +1928,17 @@ function renderCues() {
     const langs = [...new Set([
       ...translationTargets(),
       ...Object.keys(cue.translations || {}).filter((lang) => TRANSLATION_LANGUAGES[lang]),
+      ...['en', 'th'].filter((lang) => state.alignedTracks[lang]?.cues?.length),
     ])];
     const statusLabels = { ok: '', check: '待確認', failed: '未翻譯', stale: '待重翻' };
     const translationHtml = langs.map((lang) => {
-      const status = cue.translationStatus?.[lang] || (cue.translations?.[lang] ? 'check' : 'failed');
-      const value = escapeHtml(cue.translations?.[lang] || '');
+      const aligned = alignedCueFor(lang, cue, i);
+      const raw = cue.translations?.[lang] || aligned?.cue.text || '';
+      const status = cue.translationStatus?.[lang] || (raw ? 'ok' : 'failed');
+      const value = escapeHtml(raw);
       return `<div class="translation-field">
         <label>${TRANSLATION_LANGUAGES[lang].label}<span class="translation-status">${statusLabels[status] || ''}</span></label>
-        <textarea rows="2" data-lang="${lang}" placeholder="${TRANSLATION_LANGUAGES[lang].label}">${value}</textarea>
+        <textarea rows="2" data-lang="${lang}" data-aligned-index="${aligned ? aligned.index : ''}" placeholder="${TRANSLATION_LANGUAGES[lang].label}">${value}</textarea>
       </div>`;
     }).join('');
     const cps = (cue.text || '').replace(/\s/g, '').length / Math.max(0.1, cue.end - cue.start);
@@ -1923,6 +1949,7 @@ function renderCues() {
         <input aria-label="結束" value="${formatClock(cue.end, true)}">
       </div>
       <div class="cue-main">
+        <label class="cue-lang">中文</label>
         <textarea rows="2" data-lang="zh">${escapeHtml(cue.text)}</textarea>
         <div class="cue-highlight">${highlightHtml(cue.text)}</div>
         ${translationHtml}
@@ -1974,6 +2001,10 @@ function renderCues() {
         cue.translationStatus = cue.translationStatus || {};
         cue.translationChecks = cue.translationChecks || {};
         cue.translations[lang] = cleanTranslationText(input.value, lang);
+        const alignedIndex = input.dataset.alignedIndex;
+        if (alignedIndex !== '' && state.alignedTracks[lang]?.cues?.[Number(alignedIndex)]) {
+          state.alignedTracks[lang].cues[Number(alignedIndex)].text = cue.translations[lang];
+        }
         const checks = validateTranslation(cue.text, cue.translations[lang], lang, glossaryEntries());
         cue.translationChecks[lang] = checks;
         cue.translationStatus[lang] = !cue.translations[lang] ? 'failed' : (checks.length ? 'check' : 'ok');

@@ -1903,8 +1903,14 @@ export function pickRecorderMime(candidates, isSupported) {
   }
   return '';
 }
+export const EXPORT_VIDEO_SPEC = {
+  container: 'MP4', codec: 'H.264', width: 1920, height: 1080,
+  fps: 29.97, videoBitsPerSecond: 8000000, audioBitsPerSecond: 192000,
+  label: 'MP4 H.264 1920×1080 29.97fps 8000Kbps',
+  fallbackNote: '瀏覽器不支援MP4 H.264時改WebM',
+};
 export const RECORDER_MIME_CANDIDATES = [
-  'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4',
+  'video/mp4;codecs=avc1', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4',
   'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
 ];
 
@@ -2233,4 +2239,106 @@ export function exportModePlan(mode) {
   return m === 'separate'
     ? { mode: m, burnSubtitles: false, separateSrt: true, videoSuffix: '乾淨版', label: '分開模式' }
     : { mode: m, burnSubtitles: true, separateSrt: true, videoSuffix: '字幕版', label: '一起模式' };
+}
+
+// ---------- 對照分段：中英泰照同一切點切上下集 ----------
+export const ALIGNED_LANGUAGES = {
+  zh: { label: '中文', suffix: '中文' },
+  en: { label: '英文', suffix: '英文' },
+  th: { label: '泰文', suffix: '泰文' },
+};
+export function detectSubtitleLanguage(fileName = '', cuesOrText = '') {
+  const name = String(fileName || '').toLowerCase();
+  if (/(^|[-_.\s])(th|tha|thai)([-_.\s]|$)|泰文|泰語|ไทย/.test(name)) return 'th';
+  if (/(^|[-_.\s])(en|eng|english)([-_.\s]|$)|英文|英語/.test(name)) return 'en';
+  if (/(^|[-_.\s])(zh|zho|chi|cht|tw)([-_.\s]|$)|中文|繁體|華語/.test(name)) return 'zh';
+  const text = Array.isArray(cuesOrText)
+    ? cuesOrText.map((c) => c?.text || '').join(' ')
+    : String(cuesOrText || '');
+  const thai = (text.match(/[\u0e00-\u0e7f]/g) || []).length;
+  const cjk = (text.match(/[\u3400-\u9fff]/g) || []).length;
+  const latin = (text.match(/[A-Za-z]/g) || []).length;
+  if (thai >= 2 && thai >= cjk) return 'th';
+  if (cjk >= 2 && cjk * 2 >= latin) return 'zh';
+  if (latin >= 3) return 'en';
+  return 'zh';
+}
+// 跨切點的句子整句移到最近的句界，不切句中；下集全部減切點、編號重來、不負數
+export function splitCuesAtCut(cues, cutSeconds) {
+  const cut = Math.max(0, Number(cutSeconds) || 0);
+  const list = [...(cues || [])]
+    .filter((c) => c && Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start && c.text?.trim())
+    .sort((a, b) => a.start - b.start);
+  const crossing = list.find((c) => c.start < cut && c.end > cut) || null;
+  let adjustedCut = cut;
+  let crossingSide = null;
+  if (crossing) {
+    // 哪個句界離切點近就切哪邊，整句不拆
+    if (cut - crossing.start <= crossing.end - cut) {
+      adjustedCut = crossing.start; crossingSide = '下集';
+    } else {
+      adjustedCut = crossing.end; crossingSide = '上集';
+    }
+  }
+  const upper = [];
+  const lower = [];
+  for (const cue of list) {
+    if (cue.end <= adjustedCut + 0.001) {
+      upper.push({ ...cue });
+    } else if (cue.start >= adjustedCut - 0.001) {
+      // 下集時間全部減原切點，第一句貼近00:00，跨界句夾到0不負數
+      const start = Math.max(0, cue.start - cut);
+      lower.push({ ...cue, start, end: Math.max(start + 0.1, cue.end - cut) });
+    }
+  }
+  return {
+    cut, adjustedCut, crossing, crossingSide,
+    adjusted: Math.abs(adjustedCut - cut) > 0.001,
+    upper, lower,
+  };
+}
+export function planAlignedVideoParts(cutSeconds, durationSeconds, fileName = '影片', mode = 'together') {
+  const cut = Math.max(0, Number(cutSeconds) || 0);
+  const duration = Math.max(0, Number(durationSeconds) || 0);
+  const base = String(fileName || '影片').replace(/\.[^.]+$/, '') || '影片';
+  const plan = exportModePlan(mode);
+  const valid = duration > 0 && cut > 0 && cut < duration;
+  return {
+    valid,
+    reason: valid ? '' : duration <= 0 ? '選影片才能一起切上集影片與下集影片' : '切點要在影片長度內',
+    cut, duration, mode: plan.mode, burnSubtitles: plan.burnSubtitles,
+    parts: valid ? [
+      { index: 1, label: '上集', start: 0, end: cut, duration: cut, filenameStem: `${base}-上集-${plan.videoSuffix}` },
+      { index: 2, label: '下集', start: cut, end: duration, duration: duration - cut, filenameStem: `${base}-下集-${plan.videoSuffix}` },
+    ] : [],
+  };
+}
+export function planAlignedSplit(tracks = {}, cutSeconds, fileName = '字幕', options = {}) {
+  const base = String(fileName || '字幕').replace(/\.[^.]+$/, '') || '字幕';
+  const files = [];
+  const reports = [];
+  for (const lang of ['zh', 'en', 'th']) {
+    const cues = tracks[lang];
+    if (!cues?.length) continue;
+    const split = splitCuesAtCut(cues, cutSeconds);
+    const label = ALIGNED_LANGUAGES[lang].label;
+    if (split.adjusted) {
+      reports.push(`${label}跨切點句移到${split.crossingSide}，切點${formatClock(split.cut)}改${formatClock(split.adjustedCut)}`);
+    } else {
+      reports.push(`${label}切點${formatClock(split.cut)}，下集第一句${split.lower.length ? formatClock(split.lower[0].start) : '無'}`);
+    }
+    for (const [part, partCues] of [[1, split.upper], [2, split.lower]]) {
+      const cleaned = lang === 'zh'
+        ? partCues.map((c) => ({ ...c, text: cleanCueText(c.text) }))
+        : partCues;
+      files.push({
+        lang, part, partLabel: part === 1 ? '上集' : '下集',
+        filename: `${base}-${label}-${part === 1 ? '上集' : '下集'}.srt`,
+        text: '\ufeff' + cuesToSrt(cleaned),
+        cues: cleaned, cut: split.cut, adjustedCut: split.adjustedCut,
+      });
+    }
+  }
+  const video = planAlignedVideoParts(cutSeconds, options.duration, fileName, options.exportMode);
+  return { cut: Math.max(0, Number(cutSeconds) || 0), files, reports, videoParts: video.parts, video };
 }

@@ -206,7 +206,18 @@
           <button id="btn-mode-separate" type="button" aria-pressed="false">分開模式</button>
         </div>
         <p id="export-mode-note" class="note">字幕燒進影片，另附SRT</p>
+        <p id="export-spec" class="note">MP4 H.264 1920×1080 29.97fps 8000Kbps，瀏覽器不支援時改WebM</p>
         <div id="part-export-list" class="part-export-list" aria-label="分段匯出"></div>
+        <div class="aligned-split">
+          <p class="field-label">對照分段</p>
+          <label class="drop-btn secondary" for="aligned-input">匯入中英泰字幕</label>
+          <input id="aligned-input" class="visually-hidden" type="file" accept=".srt" multiple>
+          <div id="aligned-list" class="aligned-list"></div>
+          <label class="field-label" for="aligned-cut">切點</label>
+          <input id="aligned-cut" type="text" placeholder="空白用中文基準偵測切點">
+          <button id="btn-aligned-split" class="primary big" disabled>照切點切上下集影片+字幕</button>
+          <p id="aligned-report" class="note" role="status"></p>
+        </div>
         <p id="export-note" class="note"></p>
         <details class="fold more">
           <summary>更多</summary>

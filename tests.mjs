@@ -14,10 +14,10 @@ import {
   normalizeTranslationTargets, naturalSegmentCues, naturalSplitText, wrapChineseText,
   MAX_CHINESE_LINE_CHARS, detectCueGaps, estimateEtaSeconds, formatEta, cuesToTxt, issuesToTxt, chaptersToTxt,
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
-  correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES,
+  correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, EXPORT_VIDEO_SPEC,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
-  normalizeExportMode, exportModePlan,
+  normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
 } from './lib.js';
 
 let passed = 0;
@@ -745,6 +745,20 @@ check('燒字幕樣式與無標點、繁體', () => {
   assert.equal(subtitleDisplayText('這是個承諾，點讚訂閱', { noPunctuation: false }), '這是個承諾，點讚訂閱');
   assert.equal(pickRecorderMime(RECORDER_MIME_CANDIDATES, (m) => m === 'video/webm'), 'video/webm');
   assert.equal(pickRecorderMime(RECORDER_MIME_CANDIDATES, () => false), '');
+  assert.deepEqual(
+    [EXPORT_VIDEO_SPEC.container, EXPORT_VIDEO_SPEC.codec, EXPORT_VIDEO_SPEC.width, EXPORT_VIDEO_SPEC.height,
+      EXPORT_VIDEO_SPEC.fps, EXPORT_VIDEO_SPEC.videoBitsPerSecond],
+    ['MP4', 'H.264', 1920, 1080, 29.97, 8000000]);
+  assert.equal(RECORDER_MIME_CANDIDATES[0], 'video/mp4;codecs=avc1');
+  assert.equal(pickRecorderMime(RECORDER_MIME_CANDIDATES, (m) => m.startsWith('video/mp4')), 'video/mp4;codecs=avc1');
+  const html2 = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app2 = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(html2.includes('MP4 H.264 1920×1080 29.97fps 8000Kbps'));
+  assert.ok(html2.includes('不支援時改WebM'));
+  assert.ok(app2.includes('canvas.width = EXPORT_VIDEO_SPEC.width'));
+  assert.ok(app2.includes('canvas.captureStream(EXPORT_VIDEO_SPEC.fps)'));
+  assert.ok(app2.includes('videoBitsPerSecond: EXPORT_VIDEO_SPEC.videoBitsPerSecond'));
+  assert.ok(app2.includes('drawVideoContain'), '固定1080p不能拉歪原影片');
 });
 
 check('修正記憶萃取差異並合併規則', () => {
@@ -914,6 +928,76 @@ check('匯出模式一起燒字幕、分開乾淨影片+SRT', () => {
   assert.ok(app.includes('段乾淨影片+SRT'), '每段也要分開模式');
   assert.ok(app.includes('if (burnSubtitles) drawBurnedSubtitle'), '分開模式不能燒字幕');
   assert.ok(app.includes("exportPlan().burnSubtitles ? '4/5 燒字幕匯出'"), '完成一部片要尊重模式');
+});
+
+check('對照分段中英泰同切點、下集歸零', () => {
+  assert.equal(detectSubtitleLanguage('2-2-en.srt', []), 'en');
+  assert.equal(detectSubtitleLanguage('字幕.srt', [{ text: 'สวัสดีครับ' }]), 'th');
+  assert.equal(detectSubtitleLanguage('2-2.srt', [{ text: '水下文化資產' }]), 'zh');
+  const zh = [
+    { start: 320, end: 334, text: '也有很多故事的價值' },
+    { start: 334, end: 340, text: '例如這個博卡喇號' },
+    { start: 400, end: 403, text: '這類似一個事件' },
+  ];
+  const en = [
+    { start: 320, end: 332, text: 'It also has historical value' },
+    { start: 332, end: 340, text: 'For example, the Bokhara' },
+  ];
+  const th = [
+    { start: 330, end: 333, text: 'มีคุณค่าทางประวัติศาสตร์' },
+    { start: 333, end: 339, text: 'ตัวอย่างเช่น เรือโบการา' },
+  ];
+  const plan = planAlignedSplit({ zh, en, th }, 334, '2-2.mp4');
+  assert.equal(plan.files.length, 6);
+  assert.deepEqual(plan.files.map((f) => f.filename), [
+    '2-2-中文-上集.srt', '2-2-中文-下集.srt',
+    '2-2-英文-上集.srt', '2-2-英文-下集.srt',
+    '2-2-泰文-上集.srt', '2-2-泰文-下集.srt',
+  ]);
+  for (const file of plan.files) assert.ok(file.text.startsWith('\ufeff1\n'), file.filename);
+  const enLower = plan.files.find((f) => f.lang === 'en' && f.part === 2);
+  assert.equal(enLower.cues[0].start, 0, '英文跨切點句移下集且第一句00:00');
+  assert.ok(enLower.text.includes('00:00:00,000 --> 00:00:06,000'));
+  const thLower = plan.files.find((f) => f.lang === 'th' && f.part === 2);
+  assert.equal(thLower.cues[0].start, 0, '泰文跨切點句移下集且不負數');
+  const zhLower = plan.files.find((f) => f.lang === 'zh' && f.part === 2);
+  assert.equal(zhLower.cues[0].start, 0);
+  assert.ok(plan.reports.some((r) => r.includes('英文跨切點句移到下集')));
+  assert.ok(plan.reports.some((r) => r.includes('泰文跨切點句移到下集')));
+  const nearEnd = splitCuesAtCut([{ start: 330, end: 335, text: 'crossing' }, { start: 340, end: 344, text: 'next' }], 334);
+  assert.equal(nearEnd.crossingSide, '上集');
+  assert.equal(nearEnd.lower[0].start, 6);
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const id of ['aligned-input', 'aligned-cut', 'btn-aligned-split', 'aligned-report']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.ok(html.includes('對照分段') && html.includes('multiple'));
+  assert.ok(app.includes('detectAlignedCut') && app.includes('中文基準偵測切點'), '切點要每支影片由中文基準偵測');
+  assert.ok(!html.includes('05:34'), '切點不能寫死');
+});
+
+check('對照分段同一切點切上集影片與下集影片，尊重一起分開模式', () => {
+  const together = planAlignedVideoParts(334, 739, '2-2.mp4', 'together');
+  assert.equal(together.valid, true);
+  assert.equal(together.burnSubtitles, true);
+  assert.deepEqual(together.parts.map((p) => [p.label, p.start, p.end, p.filenameStem]), [
+    ['上集', 0, 334, '2-2-上集-字幕版'],
+    ['下集', 334, 739, '2-2-下集-字幕版'],
+  ]);
+  const separate = planAlignedSplit({ zh: [{ start: 0, end: 2, text: '價值' }] }, 334, '2-2.mp4', {
+    duration: 739, exportMode: 'separate',
+  });
+  assert.equal(separate.video.burnSubtitles, false);
+  assert.deepEqual(separate.videoParts.map((p) => p.filenameStem), ['2-2-上集-乾淨版', '2-2-下集-乾淨版']);
+  assert.equal(planAlignedVideoParts(334, 0, '2-2.mp4').valid, false);
+  assert.ok(planAlignedVideoParts(334, 0, '2-2.mp4').reason.includes('選影片'));
+  assert.equal(planAlignedVideoParts(800, 739, '2-2.mp4').valid, false);
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('照切點切上下集影片+字幕'));
+  assert.ok(app.includes('選影片才能一起切上集影片與下集影片'), '沒影片要提示選影片');
+  assert.ok(app.includes('for (const part of plan.videoParts)'), '同一次動作依序匯出上下集影片');
+  assert.ok(app.includes('exportMode: state.exportMode'), '影片要尊重一起分開模式');
+  assert.ok(app.includes('cues: tracks.zh || state.cues'), '一起模式燒中文基準字幕');
 });
 
 await Promise.all(pendingChecks);

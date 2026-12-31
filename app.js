@@ -10,10 +10,10 @@ import {
   translateCues, translationCheckIssues, bilingualSrtDownload,
   validateTranslation, cleanTranslationText, naturalSegmentCues, detectCueGaps, estimateEtaSeconds,
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
-  correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, formatEta, wrapChineseText,
+  correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, EXPORT_VIDEO_SPEC, formatEta, wrapChineseText,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
-  normalizeExportMode, exportModePlan,
+  normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -39,6 +39,8 @@ const els = {
   videoExportStatus: $('video-export-status'), videoExportResult: $('video-export-result'),
   partList: $('part-list'), partExportList: $('part-export-list'),
   btnModeTogether: $('btn-mode-together'), btnModeSeparate: $('btn-mode-separate'), exportModeNote: $('export-mode-note'),
+  alignedInput: $('aligned-input'), alignedList: $('aligned-list'), alignedCut: $('aligned-cut'),
+  btnAlignedSplit: $('btn-aligned-split'), alignedReport: $('aligned-report'),
   btnAiEdit: $('btn-ai-edit'), aiPlan: $('ai-plan'), aiTrim: $('ai-trim-silence'), btnAiExport: $('btn-ai-export'),
   introEnabled: $('intro-enabled'), introTitle: $('intro-title'), introSubtitle: $('intro-subtitle'),
   outroText: $('outro-text'), btnAiIntro: $('btn-ai-intro'), btnPreviewIntro: $('btn-preview-intro'),
@@ -62,7 +64,7 @@ const state = {
   chromeTranslators: new Map(),
   peaks: null, peaksFor: null, wavePromise: null, waveStart: 0, waveDrag: null,
   pendingCorrection: null, exportingVideo: false, cancelVideoExport: false, lastOverlayText: null,
-  parts: [], blocks: [], silences: [], aiEditPlan: null, completingFilm: false,
+  parts: [], blocks: [], silences: [], aiEditPlan: null, completingFilm: false, alignedTracks: {},
   assets: { image: null, imageName: '', musicFile: null, musicUrl: null, clips: [] },
   exportMode: (() => { try { return normalizeExportMode(localStorage.getItem('ai-subtitle:export-mode')); } catch { return 'together'; } })(),
 };
@@ -523,6 +525,7 @@ function setExportMode(mode) {
 els.btnModeTogether?.addEventListener('click', () => setExportMode('together'));
 els.btnModeSeparate?.addEventListener('click', () => setExportMode('separate'));
 function renderParts() {
+  renderAligned();
   const parts = currentParts();
   if (els.partList) {
     els.partList.innerHTML = '';
@@ -644,6 +647,139 @@ async function exportPartTogether(part) {
   await exportBurnedVideo(part);
 }
 
+
+// ---------- 對照分段：中文基準切點，中英泰一起切上下集 ----------
+function alignedBaseName() {
+  const zh = state.alignedTracks.zh;
+  return state.currentFile?.name || zh?.name || state.importedName || '字幕';
+}
+function detectAlignedCut() {
+  // 切點每支影片不同：用中文基準字幕即時偵測，其次AI剪片計畫與分段
+  const zh = state.alignedTracks.zh?.cues?.length ? state.alignedTracks.zh.cues : state.cues;
+  if (zh?.length) {
+    const dur = Math.max(timelineDuration(), ...zh.map((c) => c.end));
+    const plan = planAiEdit(zh, dur, { trimSilences: false });
+    if (plan.cuts.length) return plan.cuts[0];
+  }
+  if (state.aiEditPlan?.cuts?.length) return state.aiEditPlan.cuts[0];
+  const parts = currentParts();
+  return parts.length > 1 ? parts[0].end : null;
+}
+function renderAligned() {
+  if (!els.alignedList) return;
+  els.alignedList.innerHTML = '';
+  for (const lang of ['zh', 'en', 'th']) {
+    const track = state.alignedTracks[lang];
+    const row = document.createElement('div');
+    row.className = 'aligned-row';
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', '字幕語言');
+    for (const [value, label] of [['zh', '中文基準字幕'], ['en', '英文'], ['th', '泰文']]) {
+      const opt = document.createElement('option');
+      opt.value = value; opt.textContent = label; opt.selected = value === lang;
+      select.appendChild(opt);
+    }
+    select.disabled = !track;
+    select.addEventListener('change', () => {
+      if (!track) return;
+      const target = select.value;
+      const other = state.alignedTracks[target];
+      state.alignedTracks[target] = track;
+      if (other && other !== track) state.alignedTracks[lang] = other;
+      else delete state.alignedTracks[lang];
+      renderAligned();
+    });
+    const info = document.createElement('span');
+    info.textContent = track ? `${track.name}，${track.cues.length}句` : '未匯入';
+    row.append(select, info);
+    els.alignedList.appendChild(row);
+  }
+  const has = Object.values(state.alignedTracks).some((t) => t?.cues?.length) || state.cues.length;
+  if (els.btnAlignedSplit) els.btnAlignedSplit.disabled = !has;
+  const cut = detectAlignedCut();
+  if (els.alignedCut && cut != null) els.alignedCut.placeholder = `偵測切點 ${formatClock(cut)}，可自己改`;
+}
+els.alignedInput?.addEventListener('change', async () => {
+  for (const file of els.alignedInput.files) {
+    const text = await file.text();
+    // 英泰不走中文自然斷句，保留原句與時間；中文轉繁體
+    let cues = parseSrt(text);
+    const lang = detectSubtitleLanguage(file.name, cues);
+    if (lang === 'zh') cues = cues.map((c) => ({ ...c, text: cleanCueText(c.text) }));
+    state.alignedTracks[lang] = { name: file.name, cues };
+    if (lang === 'zh' && !state.cues.length) {
+      state.cues = naturalSegmentCues(cues, glossary());
+      state.importedName = file.name;
+      updateParts(Math.max(state.duration || 0, cueEndSeconds()), state.silences);
+      renderAll(); updateBusyButtons();
+    }
+  }
+  els.alignedInput.value = '';
+  renderAligned();
+  const cut = detectAlignedCut();
+  if (els.alignedReport) {
+    els.alignedReport.textContent = cut != null
+      ? `中文基準偵測切點 ${formatClock(cut)}，中英泰照這個切`
+      : '先匯入中文基準字幕，或自己填切點';
+  }
+});
+els.btnAlignedSplit?.addEventListener('click', async () => {
+  const manual = els.alignedCut?.value.trim() ? parseClock(els.alignedCut.value.trim()) : null;
+  const cut = manual ?? detectAlignedCut();
+  if (cut == null) { els.alignedReport.textContent = '找不到切點，先匯入中文基準或填切點'; return; }
+  const tracks = {};
+  for (const lang of ['zh', 'en', 'th']) {
+    if (state.alignedTracks[lang]?.cues?.length) tracks[lang] = state.alignedTracks[lang].cues;
+  }
+  if (!tracks.zh && state.cues.length) tracks.zh = state.cues;
+  // 已產生翻譯也可對照切
+  if (!tracks.en && state.cues.some((c) => c.translations?.en)) {
+    tracks.en = state.cues.filter((c) => c.translations?.en)
+      .map((c) => ({ start: c.start, end: c.end, text: c.translations.en }));
+  }
+  if (!tracks.th && state.cues.some((c) => c.translations?.th)) {
+    tracks.th = state.cues.filter((c) => c.translations?.th)
+      .map((c) => ({ start: c.start, end: c.end, text: c.translations.th }));
+  }
+  const videoDuration = state.currentFile ? (state.duration || els.video.duration || timelineDuration()) : 0;
+  const plan = planAlignedSplit(tracks, cut, alignedBaseName(), {
+    duration: videoDuration, exportMode: state.exportMode,
+  });
+  plan.files.forEach((file, i) => {
+    setTimeout(() => download(new Blob([file.text], { type: 'text/plain;charset=utf-8' }), file.filename), i * 250);
+  });
+  const srtReport = `切點 ${formatClock(cut)}，已下載${plan.files.length}個SRT。${plan.reports.join('，')}`;
+  if (!state.currentFile) {
+    els.alignedReport.textContent = `${srtReport}。選影片才能一起切上集影片與下集影片`;
+    els.videoExportStatus.textContent = '選影片後再按一次對照分段，就會一起切上集影片與下集影片';
+    document.querySelector('.panel-left')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (!plan.video.valid) {
+    els.alignedReport.textContent = `${srtReport}。${plan.video.reason}，影片未匯出`;
+    return;
+  }
+  els.btnAlignedSplit.disabled = true;
+  try {
+    const modeLabel = plan.video.burnSubtitles ? '字幕版' : '乾淨版';
+    els.alignedReport.textContent = `${srtReport}。${modeLabel}上集影片匯出中`;
+    for (const part of plan.videoParts) {
+      els.alignedReport.textContent = `${srtReport}。${modeLabel}${part.label}影片匯出中`;
+      const ok = await exportBurnedVideo(part, null, {
+        cues: tracks.zh || state.cues,
+        filenameStem: part.filenameStem,
+        label: part.label,
+      });
+      if (!ok) {
+        els.alignedReport.textContent = `${srtReport}。${part.label}影片匯出未完成`;
+        return;
+      }
+    }
+    els.alignedReport.textContent = `${srtReport}。${modeLabel}上集影片與下集影片已匯出`;
+  } finally {
+    renderAligned();
+  }
+});
 
 // ---------- AI剪片：計畫、片頭片尾、素材 ----------
 function introOutroFor(partIndex = 1, partCount = 1) {
@@ -2325,9 +2461,19 @@ function drawAssetOverlay(ctx, canvas) {
   const y = pos.startsWith('top') ? canvas.height * 0.04 : canvas.height * 0.9 - h;
   ctx.drawImage(img, x, y, w, h);
 }
-async function exportBurnedVideo(part = null, aiPart = null) {
+function drawVideoContain(ctx, canvas, video) {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const sw = video.videoWidth || canvas.width;
+  const sh = video.videoHeight || canvas.height;
+  const scale = Math.min(canvas.width / sw, canvas.height / sh);
+  const w = Math.round(sw * scale);
+  const h = Math.round(sh * scale);
+  ctx.drawImage(video, Math.round((canvas.width - w) / 2), Math.round((canvas.height - h) / 2), w, h);
+}
+async function exportBurnedVideo(part = null, aiPart = null, options = {}) {
   const burnSubtitles = exportPlan().burnSubtitles;
-  if (state.exportingVideo || !state.currentFile || (burnSubtitles && !state.cues.length)) return false;
+  const burnCues = options.cues?.length ? options.cues : state.cues;
+  if (state.exportingVideo || !state.currentFile || (burnSubtitles && !burnCues.length)) return false;
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
     els.videoExportStatus.textContent = '此瀏覽器不支援匯出影片，換Chrome試試';
     return false;
@@ -2342,7 +2488,7 @@ async function exportBurnedVideo(part = null, aiPart = null) {
   els.btnExportVideo.disabled = true;
   els.btnCancelVideo.disabled = false;
   if (els.btnAiExport) els.btnAiExport.disabled = true;
-  els.videoExportStatus.textContent = part ? `第${part.index}段準備中` : '準備中';
+  els.videoExportStatus.textContent = part ? `${options.label || `第${part.index}段`}準備中` : '準備中';
   const sourceUrl = URL.createObjectURL(state.currentFile);
   const video = document.createElement('video');
   video.playsInline = true; video.preload = 'auto';
@@ -2377,12 +2523,11 @@ async function exportBurnedVideo(part = null, aiPart = null) {
     const introSec = useIntro ? io.introSeconds : 0;
     const outroSec = useIntro ? io.outroSeconds : 0;
     const duration = introSec + mainDuration + clipDurations.reduce((s, c) => s + c.duration, 0) + outroSec;
-    const ratio = Math.min(1, 1920 / (video.videoWidth || 1280));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(2, Math.round((video.videoWidth || 1280) * ratio / 2) * 2);
-    canvas.height = Math.max(2, Math.round((video.videoHeight || 720) * ratio / 2) * 2);
+    canvas.width = EXPORT_VIDEO_SPEC.width;
+    canvas.height = EXPORT_VIDEO_SPEC.height;
     const ctx = canvas.getContext('2d');
-    const stream = canvas.captureStream(30);
+    const stream = canvas.captureStream(EXPORT_VIDEO_SPEC.fps);
     try {
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       const dest = audioCtx.createMediaStreamDestination();
@@ -2400,9 +2545,10 @@ async function exportBurnedVideo(part = null, aiPart = null) {
     const mime = pickRecorderMime(RECORDER_MIME_CANDIDATES, (m) => window.MediaRecorder.isTypeSupported(m));
     const recorder = new MediaRecorder(stream, {
       ...(mime ? { mimeType: mime } : {}),
-      videoBitsPerSecond: Math.min(12000000, Math.max(2500000, canvas.width * canvas.height * 6)),
-      audioBitsPerSecond: 192000,
+      videoBitsPerSecond: EXPORT_VIDEO_SPEC.videoBitsPerSecond,
+      audioBitsPerSecond: EXPORT_VIDEO_SPEC.audioBitsPerSecond,
     });
+    const isMp4 = mime.includes('mp4');
     const chunks = [];
     recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
     const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
@@ -2429,19 +2575,18 @@ async function exportBurnedVideo(part = null, aiPart = null) {
       if (phase?.kind === 'intro') drawTitleCard(ctx, canvas, io.title, io.subtitle);
       else if (phase?.kind === 'outro') drawTitleCard(ctx, canvas, io.outro, '');
       else {
-        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        drawVideoContain(ctx, canvas, video);
         if (phase?.kind === 'main') {
           const cue = aiPart
             ? displayCueAt(aiPart.cues, editedMainTime())
-            : displayCueAt(state.cues, video.currentTime);
+            : displayCueAt(burnCues, video.currentTime);
           if (burnSubtitles) drawBurnedSubtitle(ctx, canvas, cue, st);
         }
         drawAssetOverlay(ctx, canvas);
       }
       const elapsed = Math.min(duration, (Date.now() - startedAt) / 1000);
       const pct = Math.min(100, Math.round(elapsed / Math.max(0.1, duration) * 100));
-      els.videoExportStatus.textContent = `${part ? `第${part.index}段` : ''}匯出中 ${pct}% ${formatEta(Math.max(0, duration - elapsed))}，即時錄製`;
+      els.videoExportStatus.textContent = `${part ? (options.label || `第${part.index}段`) : ''}匯出中 ${pct}% ${formatEta(Math.max(0, duration - elapsed))}，即時錄製`;
       if (phaseIndex < phases.length && !state.cancelVideoExport) raf = requestAnimationFrame(draw);
     };
     const advance = async () => {
@@ -2481,7 +2626,8 @@ async function exportBurnedVideo(part = null, aiPart = null) {
     const blob = new Blob(chunks, { type });
     const url = URL.createObjectURL(blob);
     const suffix = exportPlan().videoSuffix;
-    const filename = aiPart ? `${baseName()}-AI剪片第${part.index}段-${suffix}.${ext}`
+    const filename = options.filenameStem ? `${options.filenameStem}.${ext}`
+      : aiPart ? `${baseName()}-AI剪片第${part.index}段-${suffix}.${ext}`
       : part ? `${baseName()}-第${part.index}段-${suffix}.${ext}` : `${baseName()}-${suffix}.${ext}`;
     const preview = document.createElement('video');
     preview.controls = true; preview.playsInline = true; preview.src = url;
@@ -2490,7 +2636,9 @@ async function exportBurnedVideo(part = null, aiPart = null) {
     link.textContent = `下載${filename}（${(blob.size / 1024 / 1024).toFixed(1)}MB）`;
     els.videoExportResult.append(preview, link);
     link.click();
-    els.videoExportStatus.textContent = `完成，${Math.round((Date.now() - startedAt) / 1000)}秒`;
+    els.videoExportStatus.textContent = isMp4
+      ? `完成，${EXPORT_VIDEO_SPEC.label}，${Math.round((Date.now() - startedAt) / 1000)}秒`
+      : `完成，瀏覽器不支援MP4 H.264，已改WebM 1920×1080 29.97fps 8000Kbps，${Math.round((Date.now() - startedAt) / 1000)}秒`;
     return true;
   } catch (err) {
     els.videoExportStatus.textContent = `匯出失敗，${err.message || err}`;

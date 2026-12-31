@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1520">
-<link rel="modulepreload" href="lib.js?v=20261231-1520">
+<link rel="stylesheet" href="styles.css?v=20261231-1545">
+<link rel="modulepreload" href="lib.js?v=20261231-1545">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -359,7 +359,7 @@
       <div class="timeline-bar">
         <span class="note">拖字幕塊改時間</span>
         <label class="note zoom">縮放<input id="wave-window" type="range" min="15" max="300" step="15" value="60"></label>
-        <span id="wave-time" class="note"></span>
+        <span id="wave-time" class="note"></span><button id="btn-reset-layout" type="button" class="layout-reset">重設版面</button>
       </div>
       <div class="timeline-body">
         <div class="track-heads" aria-hidden="true">
@@ -371,8 +371,10 @@
         <canvas id="waveform" height="132" aria-label="多軌時間軸，拖字幕塊改時間"></canvas>
       </div>
     </details>
+  <div class="splitter splitter-v" id="splitter-v" role="separator" aria-orientation="vertical" aria-label="拖曳調整預覽與逐字稿寬度" tabindex="0" title="拖曳調整寬度，雙擊重設"></div>
+  <div class="splitter splitter-h" id="splitter-h" role="separator" aria-orientation="horizontal" aria-label="拖曳調整時間軸高度" tabindex="0" title="拖曳調整時間軸高度，雙擊重設"></div>
 </main>
 
-<script type="module" src="app.js?v=20261231-1520"></script>
+<script type="module" src="app.js?v=20261231-1545"></script>
 </body>
 </html>

@@ -1013,8 +1013,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1520'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1520"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1545'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1545"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1191,4 +1191,21 @@ check('字幕樣式預設乾淨與字幕黃',()=>{
   assert.ok(html.includes('id="sub-preset"')&&html.includes('乾淨白字')&&html.includes('字幕黃'));
   const readme=readFileSync(new URL('./README.md',import.meta.url),'utf8');
   for(const s of ['ffsubsync','SubtitleEdit','VideoCaptioner','auto-subs','只借概念'])assert.ok(readme.includes(s),s);
+});
+check('編輯頁可拖分隔線記住版面可重設',()=>{
+  const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');
+  for(const id of ['splitter-v','splitter-h','btn-reset-layout'])assert.ok(html.includes(`id="${id}"`),id);
+  assert.ok(html.includes('重設版面'));
+  assert.ok(css.includes('--inspector-w:420px')&&css.includes('--timeline-h:184px'));
+  assert.ok(css.includes('grid-template-columns:60px minmax(0,1fr) var(--inspector-w)'));
+  assert.ok(css.includes('.splitter-v')&&css.includes('cursor:col-resize')&&css.includes('cursor:row-resize'));
+  assert.ok(css.includes('@media(max-width:900px)')&&css.includes('.splitter{display:none}'),'手機不顯示分隔線');
+  assert.ok(app.includes("const LAYOUT_KEY = 'ai-subtitle:layout'"));
+  assert.ok(app.includes('localStorage.setItem(LAYOUT_KEY'),'拖完存版面');
+  assert.ok(app.includes('localStorage.removeItem(LAYOUT_KEY)'),'重設清版面');
+  assert.ok(app.includes("bindSplitter('splitter-v', 'v')")&&app.includes("bindSplitter('splitter-h', 'h')"));
+  assert.ok(app.includes('Math.max(300')&&app.includes('Math.max(128'),'寬高有下限不拖壞');
+  assert.ok(app.includes('canvas.clientHeight'),'時間軸拉高軌道等比');
 });

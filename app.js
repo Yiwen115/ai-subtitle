@@ -17,7 +17,7 @@ import {
   normalizeBrandKit, introImagePrompt, titleCardFrame, thumbnailTitle, summarizeCues, transcriptParagraphs,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply,
-} from './lib.js?v=20261231-1520';
+} from './lib.js?v=20261231-1545';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -1022,20 +1022,22 @@ function drawWaveform() {
   const canvas = els.waveform;
   if (!canvas) return;
   const width = canvas.clientWidth || 600;
-  const height = 132;
+  const height = Math.max(96, Math.round(canvas.clientHeight || 132));
+  const rulerH = 18, trackH = height - rulerH, videoH = trackH * 0.26, subH = trackH * 0.32, audioH = trackH - videoH - subH;
+  const videoY = rulerH, subY = rulerH + videoH, audioY = subY + subH;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  if (canvas.width !== Math.round(width * dpr)) { canvas.width = Math.round(width * dpr); canvas.height = height * dpr; }
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) { canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr); }
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const { start, span, duration } = waveView();
   const xOf = (t) => (t - start) / span * width;
   // 軌道底色：尺規18、影片30、字幕38、聲音46
   ctx.fillStyle = '#eeeeea'; ctx.fillRect(0, 0, width, 18);
-  ctx.fillStyle = '#f7f7f4'; ctx.fillRect(0, 18, width, 30);
-  ctx.fillStyle = '#fff8d6'; ctx.fillRect(0, 48, width, 38);
-  ctx.fillStyle = '#f2f2ee'; ctx.fillRect(0, 86, width, 46);
+  ctx.fillStyle = '#f7f7f4'; ctx.fillRect(0, videoY, width, videoH);
+  ctx.fillStyle = '#fff8d6'; ctx.fillRect(0, subY, width, subH);
+  ctx.fillStyle = '#f2f2ee'; ctx.fillRect(0, audioY, width, audioH);
   ctx.strokeStyle = '#d8d8d2';
-  [18, 48, 86].forEach((y) => { ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(width, y + 0.5); ctx.stroke(); });
+  [videoY, subY, audioY].forEach((y) => { ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(width, y + 0.5); ctx.stroke(); });
   // 尺規
   ctx.fillStyle = '#666'; ctx.strokeStyle = '#bbb'; ctx.font = '11px sans-serif';
   const tick = span <= 30 ? 5 : span <= 90 ? 10 : span <= 240 ? 30 : 60;
@@ -1049,11 +1051,11 @@ function drawWaveform() {
     const vx = Math.max(0, xOf(0));
     const vw = Math.min(width, xOf(duration)) - vx;
     if (vw > 2) {
-      ctx.fillStyle = '#191919'; ctx.fillRect(vx, 22, vw, 22);
-      ctx.strokeStyle = '#191919'; ctx.strokeRect(vx + 0.5, 22.5, Math.max(2, vw - 1), 21);
+      ctx.fillStyle = '#191919'; ctx.fillRect(vx, videoY + 4, vw, Math.max(16, videoH - 8));
+      ctx.strokeStyle = '#191919'; ctx.strokeRect(vx + 0.5, videoY + 4.5, Math.max(2, vw - 1), Math.max(15, videoH - 9));
       ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif';
       const name = state.currentFile ? state.currentFile.name : '影片';
-      if (vw > 60) ctx.fillText(name.slice(0, Math.floor(vw / 8)), vx + 6, 37);
+      if (vw > 60) ctx.fillText(name.slice(0, Math.floor(vw / 8)), vx + 6, videoY + videoH / 2 + 4);
     }
   }
   // 字幕軌字幕塊，可拖曳改時間
@@ -1065,11 +1067,11 @@ function drawWaveform() {
     const isActive = active && cue.id === active.id;
     ctx.fillStyle = isActive ? '#191919' : '#ffd21f';
     ctx.strokeStyle = '#191919';
-    ctx.fillRect(x, 53, w, 28); ctx.strokeRect(x + 0.5, 53.5, Math.max(2, w - 1), 27);
+    ctx.fillRect(x, subY + 5, w, Math.max(18, subH - 10)); ctx.strokeRect(x + 0.5, subY + 5.5, Math.max(2, w - 1), Math.max(17, subH - 11));
     if (w > 26) {
       ctx.fillStyle = isActive ? '#ffd21f' : '#191919'; ctx.font = '11px sans-serif';
       const label = `${i + 1} ${cue.text || ''}`;
-      ctx.fillText(label.slice(0, Math.max(2, Math.floor((w - 8) / 11))), x + 5, 71);
+      ctx.fillText(label.slice(0, Math.max(2, Math.floor((w - 8) / 11))), x + 5, subY + subH / 2 + 4);
     }
   });
   // 聲音軌波形，無音訊時只剩中線
@@ -1078,12 +1080,12 @@ function drawWaveform() {
     for (let x = 0; x < width; x++) {
       const t = start + x / width * span;
       const idx = Math.min(state.peaks.length - 1, Math.max(0, Math.floor(t / duration * state.peaks.length)));
-      const amp = Math.max(0.02, state.peaks[idx]) * 20;
-      ctx.moveTo(x + 0.5, 109 - amp); ctx.lineTo(x + 0.5, 109 + amp);
+      const amp = Math.max(0.02, state.peaks[idx]) * Math.max(8, audioH / 2 - 3);
+      ctx.moveTo(x + 0.5, audioY + audioH / 2 - amp); ctx.lineTo(x + 0.5, audioY + audioH / 2 + amp);
     }
     ctx.stroke();
   } else {
-    ctx.strokeStyle = '#bbb'; ctx.beginPath(); ctx.moveTo(0, 109); ctx.lineTo(width, 109); ctx.stroke();
+    ctx.strokeStyle = '#bbb'; ctx.beginPath(); ctx.moveTo(0, audioY + audioH / 2); ctx.lineTo(width, audioY + audioH / 2); ctx.stroke();
   }
   // 自然切段線
   currentParts().slice(1).forEach((part) => {
@@ -3107,3 +3109,69 @@ $('assistant-form')?.addEventListener('submit', (e) => {
 selectEntry('caption');
 setInterval(() => { syncWizard(); renderCutRecommend(); }, 700);
 syncWizard();
+
+/* 可拖分隔線：預覽／逐字稿寬度、時間軸高度，記在瀏覽器 */
+const LAYOUT_KEY = 'ai-subtitle:layout';
+const LAYOUT_DEFAULT = { inspector: 420, timeline: 184 };
+function clampLayout(v) {
+  return {
+    inspector: Math.round(Math.min(640, Math.max(300, Number(v?.inspector) || LAYOUT_DEFAULT.inspector))),
+    timeline: Math.round(Math.min(360, Math.max(128, Number(v?.timeline) || LAYOUT_DEFAULT.timeline))),
+  };
+}
+let layout = (() => { try { return clampLayout(JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null')); } catch { return { ...LAYOUT_DEFAULT }; } })();
+function applyLayout(save = false) {
+  layout = clampLayout(layout);
+  document.documentElement.style.setProperty('--inspector-w', `${layout.inspector}px`);
+  document.documentElement.style.setProperty('--timeline-h', `${layout.timeline}px`);
+  $('splitter-v')?.setAttribute('aria-valuenow', String(layout.inspector));
+  $('splitter-h')?.setAttribute('aria-valuenow', String(layout.timeline));
+  if (save) { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch {} }
+  drawWaveform();
+}
+function resetLayout() {
+  layout = { ...LAYOUT_DEFAULT };
+  try { localStorage.removeItem(LAYOUT_KEY); } catch {}
+  applyLayout();
+}
+function bindSplitter(id, axis) {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener('pointerdown', (e) => {
+    if (window.innerWidth <= 900) return;
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    el.classList.add('dragging');
+    document.body.classList.add('layout-dragging');
+    const startX = e.clientX, startY = e.clientY, start = { ...layout };
+    const move = (ev) => {
+      if (axis === 'v') layout.inspector = start.inspector - (ev.clientX - startX);
+      else layout.timeline = start.timeline - (ev.clientY - startY);
+      applyLayout();
+    };
+    const up = () => {
+      el.classList.remove('dragging');
+      document.body.classList.remove('layout-dragging');
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      applyLayout(true);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  });
+  el.addEventListener('dblclick', resetLayout);
+  el.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 24 : 8;
+    if (axis === 'v' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { layout.inspector += e.key === 'ArrowLeft' ? step : -step; }
+    else if (axis === 'h' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { layout.timeline += e.key === 'ArrowUp' ? step : -step; }
+    else return;
+    e.preventDefault();
+    applyLayout(true);
+  });
+}
+bindSplitter('splitter-v', 'v');
+bindSplitter('splitter-h', 'h');
+$('btn-reset-layout')?.addEventListener('click', resetLayout);
+applyLayout();

@@ -511,3 +511,48 @@ body.wizard-mode #btn-toggle-editor{background:#fff;color:#111;border-color:#fff
  body[data-tab="proof"] .panel-left,body[data-tab="review"] .panel-left,body[data-tab="export"] .panel-left{display:none}
 }
 #wizard-progress-bar{background:var(--accent)} .wizard-result,.wizard-result a{color:#111} .wizard.dragging .wizard-card{border-color:var(--accent)}
+
+/* AI助手浮動按鈕：收合只剩右下按鈕，不佔頁面長度 */
+.ai-assistant{position:fixed!important;right:20px;bottom:20px;z-index:999;margin:0!important;border:0!important;background:transparent!important;padding:0!important;max-width:none}
+.ai-assistant>summary{list-style:none;display:flex;align-items:center;gap:8px;background:#111;color:#ffd21f;border:2px solid #111;padding:12px 18px;font-size:17px;font-weight:900;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.28)}
+.ai-assistant>summary::-webkit-details-marker{display:none}
+.ai-assistant .ai-assistant-inline-note{display:none}
+.ai-assistant[open]{width:min(430px,calc(100vw - 32px));max-height:min(680px,calc(100vh - 40px));overflow:auto;background:#fff!important;border:2px solid #111!important;padding:0 18px 18px!important;box-shadow:0 16px 48px rgba(0,0,0,.32)}
+.ai-assistant[open]>summary{position:sticky;top:0;margin:0 -18px 12px;padding:14px 18px}
+.ai-assistant[open]>summary:after{content:"關閉";margin-left:auto;font-size:14px;color:#fff}
+@media(max-width:600px){.ai-assistant{right:14px;bottom:14px}.ai-assistant[open]{width:calc(100vw - 28px)}}
+
+/* 編輯頁淺色短版：預覽左、逐字稿右、時間軸底，不留大片黑 */
+body:not(.wizard-mode){background:#f4f4f1;color:#111}
+body:not(.wizard-mode) .topbar{background:#fff;color:#111;border-bottom:3px solid #ffd21f;padding:10px 20px}
+body:not(.wizard-mode) .brand h1{color:#111}
+body:not(.wizard-mode) .steps a{color:#666} body:not(.wizard-mode) .steps a[aria-current="step"]{background:#111;color:#ffd21f}
+.editor{background:#ddd;gap:1px;min-height:0;height:calc(100vh - 61px);grid-template-columns:minmax(0,1.45fr) minmax(340px,.75fr);grid-template-rows:minmax(0,1fr) auto auto}
+.panel,.panel-center,.panel-left,.panel-right{background:#fff;color:#111}
+.preview-stage{flex:none;padding:18px 18px 8px;align-items:flex-start}
+.preview-wrap{aspect-ratio:16/9;max-height:48vh;margin:0 auto;background:#111}
+.preview-wrap video{height:100%;max-height:48vh;object-fit:contain}
+.transport{padding:6px 18px 12px;gap:8px}
+.transport button,.panel button,.panel .drop-btn{min-height:40px;background:#fff;color:#111;border:1px solid #bbb;border-radius:6px}
+.panel button.primary,.panel #btn-ai-edit{background:#ffd21f;color:#111;border-color:#111;font-weight:900}
+.panel button:disabled{opacity:.45}
+.panel-left{border-top:1px solid #ddd}
+.panel-left .panel-body{display:flex;flex-wrap:wrap;gap:8px;padding:12px 18px}
+.panel-left .drop-btn,.panel-left #btn-ai-edit,.panel-left #btn-ai-export{flex:1 1 150px}
+.panel-left .fold{flex:1 1 180px;border-top:1px solid #ddd}
+.panel-left .fold>summary{padding:8px 0;font-weight:800}
+.panel-right{overflow:auto;border-left:1px solid #ddd}
+.step-details{border-bottom:1px solid #ddd}.step-details>summary{padding:12px 16px;color:#111}
+.panel-body{padding:12px 16px}.note{color:#666}
+.cue-list{max-height:calc(100vh - 330px);min-height:120px;overflow:auto}
+.cue-row{padding:8px 6px;border-bottom:1px solid #eee;color:#111}
+.cue-row:hover{background:#fafafa}.cue-row.current{background:#fff8cf;box-shadow:inset 4px 0 0 #ffd21f}
+.cue-row textarea,.panel input[type="text"],.panel input[type="url"],.panel input[type="search"],.panel select,.panel textarea{background:#fff;color:#111;border-color:#bbb}
+.workspace-timeline{background:#fff;color:#111;border-top:3px solid #ffd21f}
+.workspace-timeline>summary{padding:8px 16px;font-weight:900}
+.timeline-body{padding:0 12px 10px}#waveform{height:84px;background:#fafafa}
+@media(max-width:900px){.editor{height:auto;display:flex;flex-direction:column}.preview-wrap{max-height:42vh}.cue-list{max-height:42vh}.panel-right{overflow:visible;border-left:0}}
+
+.youtube-row{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:10px}
+.youtube-row input{margin:0;background:#fff;color:#111;border:1px solid #bbb;min-height:48px}
+.youtube-row button{background:#111;color:#ffd21f;border-color:#111;font-weight:900}

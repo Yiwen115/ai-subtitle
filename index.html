@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1432">
-<link rel="modulepreload" href="lib.js?v=20261231-1432">
+<link rel="stylesheet" href="styles.css?v=20261231-1430">
+<link rel="modulepreload" href="lib.js?v=20261231-1430">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -60,6 +60,8 @@
       </div>
       <p class="wizard-status" id="wizard-video-status" role="status">影片可不放</p>
       <label class="wizard-primary" for="file-input">選影片</label>
+      <div class="youtube-row"><input id="youtube-url" type="url" placeholder="或貼YouTube連結" autocomplete="off"><button type="button" id="btn-youtube">載入</button></div>
+      <p class="wizard-status" id="youtube-status" role="status"></p>
     </li>
     <li class="wizard-card" id="wizard-step-2">
       <div class="wizard-num">2</div>
@@ -357,6 +359,6 @@
   <button type="button" data-tab="review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>確認</button>
   <button type="button" data-tab="export"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>匯出</button>
 </nav>
-<script type="module" src="app.js?v=20261231-1432"></script>
+<script type="module" src="app.js?v=20261231-1430"></script>
 </body>
 </html>

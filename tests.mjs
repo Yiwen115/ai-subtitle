@@ -18,7 +18,7 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
-  recommendCut, scanPageState, assistantReply,
+  recommendCut, scanPageState, assistantReply, parseYouTubeId,
 } from './lib.js';
 
 let passed = 0;
@@ -1012,8 +1012,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1432'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1432"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1430'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1430"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1046,13 +1046,13 @@ check('推薦切點與AI助手掃描目前狀態', () => {
   const state = scanPageState({ block: 'subtitle', tracks: { zh: { cues }, en: { cues: cues.slice(0, 3) } }, recommendation: rec });
   assert.equal(state.counts.zh, 40); assert.equal(state.ready, true);
   const reply = assistantReply('現在怎麼了', cues, 720, { block: 'subtitle', tracks: { zh: { cues } }, recommendation: rec });
-  assert.match(reply.text, /切片/); assert.match(reply.text, /中40句/); assert.match(reply.text, /推薦切/);
+  assert.match(reply.text, /切片/); assert.match(reply.text, /中40／英0／泰0句/); assert.match(reply.text, /推薦切/); assert.ok(reply.text.length < 90, '狀態回覆要簡短');
   assert.ok(reply.actions.some((a) => a.id === 'use-cut'));
   assert.ok(reply.actions.some((a) => a.id === 'finish'));
   const trim = assistantReply('不要剪停頓', cues, 720, { block: 'ai', hasVideo: true });
   assert.equal(trim.action, 'trim-off');
   const missing = assistantReply('怎麼改', [], 0, { block: null });
-  assert.match(missing.text, /還缺/);
+  assert.match(missing.text, /還差/);
   assert.ok(missing.actions.some((a) => a.id === 'block-slice'));
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
@@ -1065,3 +1065,31 @@ await Promise.all(pendingChecks);
 console.log(`\n全部${passed}項測試通過`);
 
 check('OvO編輯式介面不重複卡片牆',()=>{const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');assert.ok(html.includes('playing-highlight'));assert.ok(!html.includes('value="generate"'));assert.ok(css.includes('.entry-nav'));assert.ok(css.includes('subtitle-play'));});
+
+check('AI助手不重複回覆與浮動按鈕',()=>{
+  const ctx={block:'caption',hasVideo:false};
+  const hi=assistantReply('嗨',[],0,ctx), how=assistantReply('怎麼操作',[],0,ctx), st=assistantReply('現在怎麼了',[],0,ctx), unk=assistantReply('嗯嗯',[],0,ctx);
+  assert.match(hi.text,/嗨/); assert.match(how.text,/1放影片/); assert.match(st.text,/上字幕/);
+  assert.equal(new Set([hi.text,how.text,st.text,unk.text]).size,4,'四種問題不能回同一句');
+  assert.ok(how.actions.some(a=>a.id==='pick-video'));
+  const sliceHow=assistantReply('怎麼操作',[],0,{block:'slice'});
+  assert.match(sliceHow.text,/中英泰/); assert.match(sliceHow.text,/00:00/);
+  const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');
+  assert.ok(css.includes('.ai-assistant{position:fixed!important;right:20px;bottom:20px'));
+  assert.ok(css.includes('.ai-assistant[open]'));
+});
+check('編輯頁淺色短版無大片黑',()=>{const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');assert.ok(css.includes('body:not(.wizard-mode){background:#f4f4f1'));assert.ok(css.includes('.preview-wrap{aspect-ratio:16/9;max-height:48vh'));assert.ok(css.includes('grid-template-areas:"preview transcript" "tools transcript" "timeline timeline"'));});
+
+check('YouTube連結嵌入與字幕抓取不假裝下載',()=>{
+  assert.equal(parseYouTubeId('https://youtu.be/dQw4w9WgXcQ'),'dQw4w9WgXcQ');
+  assert.equal(parseYouTubeId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3'),'dQw4w9WgXcQ');
+  assert.equal(parseYouTubeId('hello'),null);
+  const r=assistantReply('可以貼YouTube連結嗎',[],0,{block:'caption'});
+  assert.match(r.text,/嵌入預覽/); assert.match(r.text,/上傳/);
+  const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  const worker=readFileSync(new URL('./worker/src/index.js',import.meta.url),'utf8');
+  assert.ok(html.includes('youtube-url')); assert.ok(app.includes('youtube-nocookie.com/embed'));
+  assert.ok(app.includes("cloudFetch('/youtube'")); assert.ok(worker.includes("url.pathname === '/youtube'"));
+  assert.ok(worker.includes('youtube-blocked'));
+});

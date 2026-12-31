@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import {
   cleanCueText, basicSimplifiedToTraditional, cuesToSrt, cuesToVtt, parseSrt, parseTxtTranscript,
-  normalizeCues, dedupeCues, fillerPreview, cleanFillersFromText,
+  normalizeCues, dedupeCues, fillerPreview, cleanFillersFromText, isStandaloneFillerAt,
   detectIssues, glossaryNearMisses, highlightSegments, chapterCandidates,
   formatSrtTime, parseGlossary, wordsToCues, trimText, trimPreview, applyTrim,
   autoProcessCues, srtDownload, formatAutoProgress, runAutoQueue,
@@ -279,7 +279,7 @@ check('自動進度短狀態與百分比', () => {
 
 
 check('使用者自訂刪除詞與替換規則解析', () => {
-  assert.deepEqual(DEFAULT_DELETE_WORDS, ['嗯', '啊', '呃', '欸']);
+  assert.deepEqual(DEFAULT_DELETE_WORDS, ['嗯', '啊', '呃', '欸', '好']);
   const rules = parseUserRules('嗯\n那個\n嗯\n\n', '中養承諾→終養承諾\n壞規則\nAI -> 人工智慧\n中養承諾→終養承諾');
   assert.deepEqual(rules.deleteWords, ['嗯', '那個']);
   assert.deepEqual(rules.replacements, [
@@ -307,6 +307,62 @@ check('刪除詞由使用者決定，清空後不強制刪嗯啊', () => {
   assert.equal(cleared.items.length, 0);
   assert.equal(cleared.deletedCount, 0);
   assert.equal(applyUserRules(cues, cleared)[0].text, cues[0].text);
+});
+
+check('排除法，單獨的好刪，好多好像等詞組不刪', () => {
+  const rules = parseUserRules('嗯\n啊\n呃\n欸\n好', '');
+  const cases = [
+    // 單獨出現，刪
+    ['好，我們開始', '我們開始'],
+    ['好', ''],
+    ['好。', ''],
+    ['嗯好，我們開始', '我們開始'],
+    ['好嗯，我們開始', '我們開始'],
+    ['好啊，我們開始', '我們開始'],
+    ['好好，我們開始', '我們開始'],
+    ['我們先複習，好，接下來看新的', '我們先複習，接下來看新的'],
+    // 沒標點的轉場，刪
+    ['好接下來我們看第二個重點', '接下來我們看第二個重點'],
+    ['好現在開始上課', '現在開始上課'],
+    ['好我們先複習一下', '我們先複習一下'],
+    // 詞組，保留
+    ['好多同學都來了', '好多同學都來了'],
+    ['好像是這樣', '好像是這樣'],
+    ['這個方法很好用', '這個方法很好用'],
+    ['好好學習天天向上', '好好學習天天向上'],
+    ['好不好', '好不好'],
+    ['這樣好嗎', '這樣好嗎'],
+    ['好了，我們開始', '好了，我們開始'],
+    ['今天天氣真好', '今天天氣真好'],
+    ['好天氣適合出門', '好天氣適合出門'],
+    ['他是好朋友', '他是好朋友'],
+    ['嗯，好多同學好像都懂了', '好多同學好像都懂了'],
+  ];
+  for (const [before, after] of cases) {
+    assert.equal(applyUserRulesToText(before, rules).text, after, `使用者規則：${before}`);
+    assert.equal(cleanFillersFromText(before, ['interjection']).text, after, `內建贅詞：${before}`);
+  }
+  assert.equal(isStandaloneFillerAt('好，我們', 0, '好'), true);
+  assert.equal(isStandaloneFillerAt('好多同學', 0, '好'), false);
+  assert.equal(isStandaloneFillerAt('好像', 0, '好'), false);
+  // 其他自訂單字同原則，對不對不刪，單獨的對刪，啊哈、嗯哼詞組不刪
+  assert.equal(applyUserRulesToText('對，我們開始', parseUserRules('對', '')).text, '我們開始');
+  assert.equal(applyUserRulesToText('對不對', parseUserRules('對', '')).text, '對不對');
+  assert.equal(cleanFillersFromText('啊哈，嗯哼', ['interjection']).text, '啊哈，嗯哼');
+  // 預設規則與自動整理都套排除法
+  const processed = autoProcessCues([
+    { start: 0, end: 4, text: '好，好多同學都到了' },
+    { start: 4, end: 8, text: '好像大家都懂了' },
+  ], []);
+  assert.ok(processed.cues.some((c) => c.text.includes('好多同學')));
+  assert.ok(processed.cues.some((c) => c.text.includes('好像大家')));
+  assert.ok(!processed.cues.some((c) => c.text.startsWith('好，')));
+  // 整句只有好，AI剪片當贅詞句
+  const plan = planAiEdit([
+    { id: '1', start: 0, end: 1, text: '好' },
+    { id: '2', start: 1, end: 5, text: '好多同學都到了' },
+  ], 5, {});
+  assert.equal(plan.fillerCount, 1);
 });
 
 check('詞庫專有名詞不被刪除規則誤刪', () => {

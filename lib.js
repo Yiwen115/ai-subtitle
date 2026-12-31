@@ -771,9 +771,85 @@ export function glossaryNearMisses(text, glossary = []) {
   return hits;
 }
 
-// ---------- 贅詞清理 ----------
+// ---------- 贅詞清理（排除法） ----------
+// 單獨出現的「好」是轉場贅詞可以刪，組成詞的「好」有意思不能刪
+// 好，我們開始／好接下來看 刪，好多／好像／好看／好不好／這樣好 保留
+// 同一原則套到使用者自訂的單字刪除詞，嗯呃欸這類純語氣詞才到處刪，啊哈、嗯哼這類詞組也保留
+export const FILLER_COMPOUND_EXCLUSIONS = {
+  好: ['好多', '好像', '好好', '好不好', '好嗎', '好了', '好啦', '好呢', '好看', '好吃', '好喝', '好玩', '好聽', '好用', '好處', '好奇', '好久', '好快', '好慢', '好難', '好容易', '好簡單', '好重要', '好厲害', '好漂亮', '好棒', '好忙', '好累', '好熱', '好冷', '好貴', '好朋友', '好天氣', '好消息', '好機會', '好習慣', '好方法'],
+  嗯: ['嗯哼'],
+  啊: ['啊哈', '啊呀', '啊喲', '啊唷'],
+  欸: ['欸嘿'],
+  喔: ['喔唷', '喔喲'],
+  哦: ['哦唷', '哦喲'],
+  唉: ['唉聲'],
+};
+// 純語氣詞，夾在句中也是贅詞
+const PURE_INTERJECTIONS = new Set(['嗯', '呃', '欸', '唔', 'ㄣ']);
+// 語氣助詞，刪掉不影響意思，但詞組保留
+const PARTICLE_FILLERS = new Set(['啊', '喔', '哦', 'ㄚ', '唉']);
+// 「好」後面接這些轉場開頭，代表它是單獨的轉場詞，不是詞組的一部分
+const STANDALONE_TRANSITIONS = [
+  '接下來', '現在', '我們', '大家', '同學們', '你們', '今天', '繼續', '往下',
+  '下一個', '第一個', '第二個', '第三個', '最後一個', '首先', '然後', '所以',
+  '那麼', '那我們', '那就', '那接下來', '回到', '謝謝',
+  '來看', '來看看', '來聽', '來想', '來複習', '來整理', '來回顧',
+  '請看', '請大家', '請同學', '請注意', '請記得',
+  '先看', '先來', '先聽', '先想', '先這樣', '再來', '再看',
+  '開始上課', '開始講', '開始看', '注意', '記得',
+];
+const FILLER_CLUSTER_CHARS = new Set(['嗯', '啊', '呃', '欸', '喔', '哦', '唉', '好']);
+const HAN_RE = /[\u4e00-\u9fff]/;
+
+function startsCompoundExclusion(text, index, word) {
+  return (FILLER_COMPOUND_EXCLUSIONS[word] || []).some((compound) => text.startsWith(compound, index));
+}
+
+// 判斷text[index]的單字是不是單獨出現的贅詞，組成詞或接在別的字後面成詞就不是
+export function isStandaloneFillerAt(text, index, word) {
+  const t = String(text || '');
+  if (!word || t.slice(index, index + word.length) !== word) return false;
+  if (word.length > 1) return true;
+  if (PURE_INTERJECTIONS.has(word) || PARTICLE_FILLERS.has(word)) {
+    return !startsCompoundExclusion(t, index, word);
+  }
+  if (!HAN_RE.test(word)) return true;
+  // 前面接著中文字就是詞組的一部分，例如這樣好、不好、對不對的第二個對
+  const prev = index > 0 ? t[index - 1] : '';
+  if (prev && HAN_RE.test(prev) && !FILLER_CLUSTER_CHARS.has(prev)) return false;
+  if (startsCompoundExclusion(t, index, word)) {
+    // 好好，我們開始的「好好」是連續單獨出現，不算詞組，交給下面看後面接什麼判斷
+    if (!(word === '好' && t[index + 1] === '好')) return false;
+  }
+  // 跳過連續同字與後面黏著的語氣詞，看整串後面接什麼，好啊，我們／好嗯接下來都算單獨
+  let end = index + 1;
+  let run = 1;
+  while (t[end] === word) { end += 1; run += 1; }
+  while (end < t.length && FILLER_CLUSTER_CHARS.has(t[end]) && t[end] !== word) end += 1;
+  const next = end < t.length ? t[end] : '';
+  // 後面是標點、空白、英文數字或句尾，整串是單獨出現
+  if (!next || !HAN_RE.test(next)) return true;
+  // 好好學習這類連續同字接內容是詞組，只刪有標點隔開的，好好，我們開始才刪
+  if (run >= 2) return false;
+  // 沒標點時只認轉場開頭，好接下來刪，好天氣、好多同學保留
+  const rest = t.slice(end);
+  return STANDALONE_TRANSITIONS.some((transition) => rest.startsWith(transition));
+}
+
+function removeStandaloneFillers(text, word, removed) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === word && isStandaloneFillerAt(text, i, word)) {
+      removed.push({ word, count: 1 });
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
 export const FILLER_CATEGORIES = {
-  interjection: { label: '嗯啊', words: ['嗯', '啊', '呃', '欸', '喔', '哦', '唔', 'ㄣ', 'ㄚ'] },
+  interjection: { label: '嗯啊好', words: ['嗯', '啊', '呃', '欸', '喔', '哦', '唔', 'ㄣ', 'ㄚ', '好'] },
   repeat: { label: '重複', words: [] },
   connector: { label: '口語', words: ['那個', '然後', '就是說', '就是', '其實就是'] },
 };
@@ -782,21 +858,30 @@ export function cleanFillersFromText(text, categories = ['interjection']) {
   let t = text;
   const removed = [];
   if (categories.includes('interjection')) {
-    // 嗯、呃、欸幾乎都是語氣贅詞，直接刪；啊、喔只刪獨立出現或標點前後，避免刪掉正常用字
+    // 排除法先處理「好」，單獨出現才刪，好多、好像、好好學習這類詞組保留
+    t = removeStandaloneFillers(t, '好', removed);
+    // 嗯、呃、欸幾乎都是語氣贅詞，直接刪，嗯哼、欸嘿這類詞組保留
     for (const w of ['嗯', '呃', '欸', '唔', 'ㄣ']) {
-      const re = new RegExp(`${w}+`, 'g');
+      const compoundNext = (FILLER_COMPOUND_EXCLUSIONS[w] || []).map((c) => c[1]).join('');
+      const re = new RegExp(compoundNext ? `${w}+(?![${compoundNext}])` : `${w}+`, 'g');
       t = t.replace(re, (match) => { removed.push({ word: w, count: match.length }); return ''; });
     }
+    // 啊、喔只刪獨立出現或標點前後，啊哈這類詞組保留，避免刪掉正常用字
     for (const w of ['啊', '喔', '哦', 'ㄚ']) {
-      const re = new RegExp(`${w}+(?=[，。、；：？！\\s]|$)`, 'g');
+      const compoundNext = (FILLER_COMPOUND_EXCLUSIONS[w] || []).map((c) => c[1]).join('');
+      const guard = compoundNext ? `(?![${compoundNext}])` : '';
+      const re = new RegExp(`${w}+${guard}(?=[，。、；：？！\\s]|$)`, 'g');
       t = t.replace(re, (match) => { removed.push({ word: w, count: match.length }); return ''; });
     }
     for (const w of FILLER_CATEGORIES.interjection.words) {
+      if (w === '好') continue;
+      const compoundNext = (FILLER_COMPOUND_EXCLUSIONS[w] || []).map((c) => c[1]).join('');
+      const guard = compoundNext ? `(?![${compoundNext}])` : '';
       // 連續出現或夾在標點/句首句尾的語氣詞才刪，避免刪掉正常用字
       const patterns = [
-        new RegExp(`${w}{2,}`, 'g'),
-        new RegExp(`(^|[，。、；：？！\\s])${w}+(?=[，。、；：？！\\s]|$)`, 'g'),
-        new RegExp(`(^)${w}+(?=[\\u4e00-\\u9fff])`, 'g'),
+        new RegExp(`${w}{2,}${guard}`, 'g'),
+        new RegExp(`(^|[，。、；：？！\\s])${w}+${guard}(?=[，。、；：？！\\s]|$)`, 'g'),
+        new RegExp(`(^)${w}+${guard}(?=[\\u4e00-\\u9fff])`, 'g'),
       ];
       for (const re of patterns) {
         t = t.replace(re, (match, p1) => {
@@ -898,10 +983,11 @@ export function detectIssues(cues, glossary = []) {
       push('slip', cue, { reason: '疑重講' });
     }
 
-    // 贅詞與長停頓
-    const fillerCount = (text.match(/[嗯啊呃欸喔]/g) || []).length;
+    // 贅詞與長停頓，單獨出現的好也算，好多、好像不算
+    const fillerCount = (text.match(/[嗯啊呃欸喔]/g) || []).length
+      + [...text].filter((ch, idx) => ch === '好' && isStandaloneFillerAt(text, idx, '好')).length;
     if (fillerCount >= 2) {
-      push('filler', cue, { term: `嗯啊${fillerCount}個`, reason: '嗯啊多' });
+      push('filler', cue, { term: `嗯啊好${fillerCount}個`, reason: '贅詞多' });
     }
     if (next && next.start - cue.end > GAP_THRESHOLD_SECONDS) {
       const gapSeconds = next.start - cue.end;
@@ -1272,7 +1358,8 @@ export function applyTrim(cues, preview) {
 
 // ---------- 使用者自訂刪除與替換 ----------
 // 順序固定為先替換、再刪除：替換結果若命中刪除詞，也會依使用者規則刪掉
-export const DEFAULT_DELETE_WORDS = ['嗯', '啊', '呃', '欸'];
+// 預設含「好」，但排除法只刪單獨出現的好，好多、好像這類詞組不刪
+export const DEFAULT_DELETE_WORDS = ['嗯', '啊', '呃', '欸', '好'];
 export const DEFAULT_USER_RULES = { deleteWords: [...DEFAULT_DELETE_WORDS], replacements: [] };
 
 export function parseDeleteWords(text) {
@@ -1317,7 +1404,7 @@ export function normalizeUserRules(rules = DEFAULT_USER_RULES) {
   return { deleteWords, replacements: [...byFrom.values()] };
 }
 
-function applyLiteralRules(text, rules, getFrom, getTo) {
+function applyLiteralRules(text, rules, getFrom, getTo, canApply = null) {
   const ordered = [...rules]
     .filter((rule) => getFrom(rule))
     .sort((a, b) => getFrom(b).length - getFrom(a).length);
@@ -1326,7 +1413,8 @@ function applyLiteralRules(text, rules, getFrom, getTo) {
   let index = 0;
   const hits = [];
   while (index < text.length) {
-    const rule = ordered.find((candidate) => text.startsWith(getFrom(candidate), index));
+    const rule = ordered.find((candidate) => text.startsWith(getFrom(candidate), index)
+      && (!canApply || canApply(text, index, candidate)));
     if (!rule) {
       output += text[index];
       index += 1;
@@ -1343,23 +1431,25 @@ function applyLiteralRules(text, rules, getFrom, getTo) {
 function splitProtectedSegments(text, glossary = []) {
   const terms = [...new Set((glossary || []).map((term) => String(term || '').trim()).filter(Boolean))]
     .sort((a, b) => b.length - a.length);
-  if (!terms.length || !text) return [{ text, protected: false }];
+  if (!terms.length || !text) return [{ text, protected: false, start: 0 }];
   const segments = [];
   let buffer = '';
+  let bufferStart = 0;
   let index = 0;
   while (index < text.length) {
     const term = terms.find((candidate) => text.startsWith(candidate, index));
     if (!term) {
+      if (!buffer) bufferStart = index;
       buffer += text[index];
       index += 1;
       continue;
     }
-    if (buffer) segments.push({ text: buffer, protected: false });
-    segments.push({ text: term, protected: true });
+    if (buffer) segments.push({ text: buffer, protected: false, start: bufferStart });
+    segments.push({ text: term, protected: true, start: index });
     buffer = '';
     index += term.length;
   }
-  if (buffer) segments.push({ text: buffer, protected: false });
+  if (buffer) segments.push({ text: buffer, protected: false, start: bufferStart });
   return segments;
 }
 
@@ -1374,11 +1464,14 @@ export function applyUserRulesToText(text, rules = DEFAULT_USER_RULES, glossary 
     (rule) => rule.to,
   );
   // 再刪除；詞庫專有名詞整段保護，刪除詞即使是專有名詞的一部分也不刪
+  // 排除法，單字刪除詞只刪單獨出現的，好多、好像、對不對這類詞組保留，嗯啊這類語氣詞與多字詞照刪
   const deleteRules = normalized.deleteWords.map((word) => ({ from: word, to: '' }));
   const deleted = [];
   const afterDelete = splitProtectedSegments(replaced.text, glossary).map((segment) => {
     if (segment.protected) return segment.text;
-    const result = applyLiteralRules(segment.text, deleteRules, (rule) => rule.from, () => '');
+    const result = applyLiteralRules(segment.text, deleteRules, (rule) => rule.from, () => '',
+      // 用整句上下文判斷，貼著詞庫專有名詞的「好」也看得出是不是詞組
+      (segmentText, index, rule) => isStandaloneFillerAt(replaced.text, (segment.start || 0) + index, rule.from));
     deleted.push(...result.hits);
     return result.text;
   }).join('');
@@ -2251,7 +2344,7 @@ export function transcriptionBlocks(parts, blockSeconds = 120) {
 // 借鑑ffmpeg-skill的本機剪停頓與完成後驗收概念，只借概念、不複製程式碼
 export const AI_EDIT_GAP_SECONDS = 1.5;
 export const AI_EDIT_KEEP_PADDING_SECONDS = 0.3;
-const FILLER_ONLY_RE = /^[嗯啊呃欸喔哦唉…\s，。、,.!?！？]+$/;
+const FILLER_ONLY_RE = /^[嗯啊呃欸喔哦唉好…\s，。、,.!?！？]+$/;
 
 export function isFillerOnlyCue(cue) {
   const text = String(cue?.text || '').trim();
@@ -2994,7 +3087,7 @@ export function assistantReply(question, cues, duration = 0, context = {}) {
   }
   // 確認清單、詞庫、規則
   if (/確認清單|口誤|專有名詞|詞庫|刪除詞|替換|記住修正|錯字/.test(q)) {
-    return reply(`確認清單集中列疑似專有名詞錯誤、疑似老師口誤、贅詞重複長停頓、空檔和數字標點問題，每項有時間、原句和建議，妳決定保留原話、改成建議或需老師確認，AI不會自己改掉老師的話${state.issueCount ? `，現在清單有${state.issueCount}項` : ''}\n詞庫一行一個專有名詞，辨識和翻譯都會保護，刪除詞和替換規則由妳自己定，預覽看過確認才套用，改字時按記住修正，下一支會自動套用`,
+    return reply(`確認清單集中列疑似專有名詞錯誤、疑似老師口誤、贅詞重複長停頓、空檔和數字標點問題，每項有時間、原句和建議，妳決定保留原話、改成建議或需老師確認，AI不會自己改掉老師的話${state.issueCount ? `，現在清單有${state.issueCount}項` : ''}\n詞庫一行一個專有名詞，辨識和翻譯都會保護，刪除詞和替換規則由妳自己定，單字刪除詞用排除法只刪單獨出現的，單獨的好會刪、好多和好像這種詞組不刪，預覽看過確認才套用，改字時按記住修正，下一支會自動套用`,
     'issues', 'issues', [{ id: 'issues', label: '產生確認清單' }, openTab('review', '去確認')]);
   }
   // 章節摘要

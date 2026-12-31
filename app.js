@@ -283,7 +283,9 @@ function restoreSaved() {
 }
 els.glossary.value = localStorage.getItem('ai-subtitle:glossary') || '';
 const savedDeleteWords = localStorage.getItem('ai-subtitle:delete-words');
-els.deleteWords.value = savedDeleteWords === null ? DEFAULT_DELETE_WORDS.join('\n') : savedDeleteWords;
+// 舊預設沒改過就補上「好」，排除法只刪單獨出現的好，自訂過的清單不動
+els.deleteWords.value = savedDeleteWords === null || savedDeleteWords === '嗯\n啊\n呃\n欸'
+  ? DEFAULT_DELETE_WORDS.join('\n') : savedDeleteWords;
 els.replaceRules.value = localStorage.getItem('ai-subtitle:replace-rules') || '';
 function clearRulePreview() {
   state.fillerPlan = null;

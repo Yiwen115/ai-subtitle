@@ -291,7 +291,7 @@ body.wizard-mode #btn-toggle-editor{background:#17171a;color:#fff;border-color:#
 .wizard-card.is-done .wizard-num{background:#00a88f;color:#fff}
 .wizard-num{width:40px;height:40px;border-radius:50%;background:#17171a;color:#fff;
   display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:900}
-.wizard-card h3{font-size:26px;margin:0;font-weight:900}
+.wizard-card h3{color:#17171a;font-size:26px;margin:0;font-weight:900}
 .wizard-hint{color:#5c5c63;margin:0;font-size:15.5px;line-height:1.6}
 .wizard-preview{border-radius:14px;overflow:hidden;background:#efefec;aspect-ratio:16/9;
   display:flex;align-items:center;justify-content:center}

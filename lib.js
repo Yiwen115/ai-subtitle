@@ -663,12 +663,53 @@ export function segmentLongCues(cues, glossary = [], options = {}) {
   for (const cue of cues || []) {
     const text = cleanCueText(String(cue.text || '').replace(/\n+/g, ''));
     const aligned = options.preserveAligned || (cue.translations && Object.values(cue.translations).some(Boolean));
-    if (aligned || !text || [...text].length <= MAX_CHINESE_LINE_CHARS || !/[\u3400-\u9fff]/.test(text)) {
+    if (cue.keepLong || aligned || !text || [...text].length <= MAX_CHINESE_LINE_CHARS || !/[\u3400-\u9fff]/.test(text)) {
       out.push({ ...cue, text: text || cue.text }); continue;
     }
     out.push(...naturalSegmentCues([{ ...cue, text }], glossary, { force: true }));
   }
   return out.sort((a, b) => a.start - b.start);
+}
+
+// 游標處拆句（CapCut式Enter拆句）：時間依字數比例分，兩邊都至少留0.3秒，邊界不拆
+export function splitCueAtOffset(cues, index, offset) {
+  const list = (cues || []).map((cue) => ({ ...cue }));
+  const cue = list[index];
+  if (!cue) return null;
+  const raw = String(cue.text || '');
+  const at = Math.max(0, Math.min(raw.length, Math.round(offset ?? raw.length / 2)));
+  const first = cleanCueText(raw.slice(0, at));
+  const second = cleanCueText(raw.slice(at));
+  if (!first || !second) return null;
+  const dur = Math.max(0.6, cue.end - cue.start);
+  const ratio = Math.max(0.15, Math.min(0.85, at / Math.max(1, raw.length)));
+  const mid = Math.round((cue.start + Math.max(0.3, Math.min(dur - 0.3, dur * ratio))) * 1000) / 1000;
+  const hadTranslations = cue.translations && Object.values(cue.translations).some(Boolean);
+  const stale = {};
+  if (hadTranslations) for (const lang of Object.keys(cue.translations)) if (cue.translations[lang]) stale[lang] = 'stale';
+  list[index] = { ...cue, text: first, end: mid, keepLong: false,
+    ...(hadTranslations ? { translationStatus: { ...(cue.translationStatus || {}), ...stale } } : {}) };
+  const next = { id: uid(), start: mid, end: cue.start + dur, text: second,
+    ...(hadTranslations ? { translations: {}, translationStatus: { ...stale }, translationChecks: {}, backTranslations: {} } : {}) };
+  list.splice(index + 1, 0, next);
+  return { cues: list, focusIndex: index + 1, cursor: 0, splitAt: mid };
+}
+
+// 句首Backspace合併上一句：直接接回原句不硬加逗號，keepLong讓它不被自動斷句立刻拆回去
+export function mergeCueWithPrevious(cues, index) {
+  const list = (cues || []).map((cue) => ({ ...cue }));
+  if (index <= 0 || index >= list.length) return null;
+  const prev = list[index - 1];
+  const cue = list[index];
+  const junction = String(prev.text || '').length;
+  const joined = cleanCueText(String(prev.text || '') + String(cue.text || ''));
+  const hadTranslations = [prev, cue].some((c) => c.translations && Object.values(c.translations).some(Boolean));
+  const stale = {};
+  if (hadTranslations) for (const c of [prev, cue]) for (const lang of Object.keys(c.translations || {})) if (c.translations[lang]) stale[lang] = 'stale';
+  list[index - 1] = { ...prev, text: joined, end: Math.max(prev.end, cue.end), keepLong: true,
+    ...(hadTranslations ? { translationStatus: { ...(prev.translationStatus || {}), ...stale } } : {}) };
+  list.splice(index, 1);
+  return { cues: list, focusIndex: index - 1, cursor: junction };
 }
 
 export function normalizeCues(rawChunks) {
@@ -704,14 +745,26 @@ const TERM_PATTERNS = [
   { type: '數字', re: /[一二三四五六七八九十百千萬]+(?:年|月|日|天|週|分鐘|小時|次|人|個|學分|分|秒|元)/g },
 ];
 
-// 回傳標示片段：[{text, mark: null|'glossary'|'term', label}]
+// 回傳標示片段：[{text, mark: null|'glossary'|'near'|'term'|'filler', label}]
+// 詞庫專有名詞、疑同音聽錯、數字年份英文、單獨贅詞都在同一句標出來，校對時一眼看到
 export function highlightSegments(text, glossary = []) {
   const spans = [];
   for (const term of glossary) {
     let idx = text.indexOf(term);
     while (idx >= 0) {
-      spans.push({ start: idx, end: idx + term.length, mark: 'glossary', label: '詞庫' });
+      spans.push({ start: idx, end: idx + term.length, mark: 'glossary', label: '專有名詞' });
       idx = text.indexOf(term, idx + term.length);
+    }
+  }
+  for (const hit of glossaryNearMisses(text, glossary)) {
+    spans.push({ start: hit.index, end: hit.index + hit.found.length, mark: 'near', label: `疑聽錯，應為${hit.suggestion}` });
+  }
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (!'嗯啊呃欸喔哦好'.includes(ch)) continue;
+    if (ch === '啊' && !/(^|[，。、；：？！\s])$/.test(text.slice(0, i)) && !/^[，。、；：？！\s]|^$/.test(text.slice(i + 1))) continue;
+    if (isStandaloneFillerAt(text, i, ch)) {
+      spans.push({ start: i, end: i + 1, mark: 'filler', label: '贅詞' });
     }
   }
   for (const { type, re } of TERM_PATTERNS) {
@@ -954,7 +1007,7 @@ export function detectIssues(cues, glossary = []) {
     }
     // 專有名詞、數字、年份、英文術語：標示確認，不代表有錯
     const segments = highlightSegments(text, glossary).filter((s) => s.mark);
-    const checkTerms = segments.filter((s) => s.label !== '數字' || /\d{3,}/.test(s.text));
+    const checkTerms = segments.filter((s) => s.mark !== 'filler' && s.mark !== 'near' && (s.label !== '數字' || /\d{3,}/.test(s.text)));
     if (checkTerms.length) {
       push('term-check', cue, {
         term: checkTerms.map((s) => s.text).join('、'),
@@ -2675,6 +2728,17 @@ export function exportModePlan(mode) {
   return m === 'separate'
     ? { mode: m, burnSubtitles: false, separateSrt: true, videoSuffix: '乾淨版', label: '分開模式' }
     : { mode: m, burnSubtitles: true, separateSrt: true, videoSuffix: '字幕版', label: '一起模式' };
+}
+
+// 匯出前一句講清會下載什麼，第一次用的人不用猜
+export function exportSummary({ cueCount = 0, mode = 'together', hasVideo = false, partCount = 0 } = {}) {
+  if (!cueCount) return '還沒有字幕，先放影片產生字幕，或匯入字幕檔';
+  const plan = exportModePlan(mode);
+  const parts = partCount > 1 ? `，也可逐段下載共${partCount}段` : '';
+  if (!hasVideo) return `共${cueCount}句，還沒選影片，按整支只下載SRT，選影片後才能一起匯出影片${parts}`;
+  return plan.burnSubtitles
+    ? `共${cueCount}句，一起模式，按整支下載字幕版影片加SRT${parts}`
+    : `共${cueCount}句，分開模式，按整支下載乾淨影片加SRT，字幕不燒進影片${parts}`;
 }
 
 // ---------- 對照分段：中英泰照同一切點切上下集 ----------

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1630">
-<link rel="modulepreload" href="lib.js?v=20261231-1630">
+<link rel="stylesheet" href="styles.css?v=20261231-1650">
+<link rel="modulepreload" href="lib.js?v=20261231-1650">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -254,11 +254,13 @@
       <summary>逐字稿編輯</summary>
       <div class="panel-body">
         <div class="cue-tools">
-          <button id="btn-natural" disabled>自然斷句</button>
-          <button id="btn-undo" disabled>復原</button>
+          <button id="btn-natural" disabled title="照約10字自然重切，最多15字，可復原">自然斷句</button>
+          <button id="btn-filler-oneclick" disabled title="一鍵刪單獨出現的嗯啊好，好多好像不刪，可復原，快捷鍵Alt+F">一鍵去贅詞</button>
+          <button id="btn-undo" disabled title="快捷鍵Ctrl+Z">復原</button>
           <button id="btn-transcript-view" aria-pressed="false">逐字稿視圖</button>
         </div>
-        <p class="note transcript-note">改字就像改稿，中英泰在同一句、照同一個切點</p>
+        <p class="note transcript-note">改字就像改稿，Enter拆句、句首Backspace合併、Alt+↑↓換句、Space播放</p>
+        <p id="cue-status" class="note cue-status" role="status" aria-live="polite"></p>
         <div id="cue-list" class="cue-list"><p class="empty">無字幕</p></div>
         <details class="fold more">
           <summary>更多</summary>
@@ -302,13 +304,14 @@
     </details>
 
     <details id="step-export" class="step-details">
-      <summary>分段匯出</summary>
+      <summary>匯出</summary>
       <div class="panel-body">
         <div class="export-mode" role="group" aria-label="匯出模式">
           <button id="btn-mode-together" type="button" aria-pressed="true">一起模式</button>
           <button id="btn-mode-separate" type="button" aria-pressed="false">分開模式</button>
         </div>
         <p id="export-mode-note" class="note">字幕燒進影片，另附SRT</p>
+        <p id="export-summary" class="export-summary" role="status">還沒有字幕，先放影片產生字幕，或匯入字幕檔</p>
         <p id="export-spec" class="note">MP4 H.264 1920×1080 29.97fps 8000Kbps，瀏覽器不支援時改WebM</p>
         <div id="part-export-list" class="part-export-list" aria-label="分段匯出"></div>
         <div class="aligned-split">
@@ -335,16 +338,16 @@
           </div>
         </details>
         <details class="fold more">
-          <summary>更多</summary>
+          <summary>其他格式與樣式</summary>
           <div class="fold-body">
             <div class="stack">
-              <button id="btn-export-srt" class="primary" disabled>中文SRT</button>
-              <button id="btn-export-en-srt" disabled>中英SRT</button>
-              <button id="btn-export-th-srt" disabled>中泰SRT</button>
+              <button id="btn-export-srt" class="primary" disabled title="UTF-8 with BOM，威力導演字幕工房直接匯入，快捷鍵Ctrl+S">中文SRT</button>
+              <button id="btn-export-en-srt" disabled title="中文上、英文下，UTF-8 with BOM">中英SRT</button>
+              <button id="btn-export-th-srt" disabled title="中文上、泰文下，UTF-8 with BOM">中泰SRT</button>
               <button id="btn-export-original-srt" disabled>原話SRT</button>
-              <button id="btn-export-vtt" disabled>VTT</button>
-              <button id="btn-export-ass" disabled>ASS</button>
-              <button id="btn-export-txt" disabled>TXT</button>
+              <button id="btn-export-vtt" disabled title="網頁播放器用，威力導演不一定吃">VTT</button>
+              <button id="btn-export-ass" disabled title="帶字幕樣式，威力導演不一定吃">ASS</button>
+              <button id="btn-export-txt" disabled title="純逐字稿，沒時間軸">TXT</button>
             </div>
             <div id="export-list" class="stack"></div>
             <div class="burn-box">
@@ -396,6 +399,6 @@
   <div class="splitter splitter-h" id="splitter-h" role="separator" aria-orientation="horizontal" aria-label="拖曳調整時間軸高度" tabindex="0" title="拖曳調整時間軸高度，雙擊重設"></div>
 </main>
 
-<script type="module" src="app.js?v=20261231-1630"></script>
+<script type="module" src="app.js?v=20261231-1650"></script>
 </body>
 </html>

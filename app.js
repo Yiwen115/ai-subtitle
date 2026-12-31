@@ -9,19 +9,19 @@ import {
   autoProcessCues, srtDownload, formatAutoProgress, runAutoQueue,
   parseGlossaryEntries, normalizeTranslationTargets, TRANSLATION_LANGUAGES,
   translateCues, translationCheckIssues, bilingualSrtDownload,
-  validateTranslation, cleanTranslationText, naturalSegmentCues, segmentLongCues, detectCueGaps, estimateEtaSeconds,
+  validateTranslation, cleanTranslationText, naturalSegmentCues, segmentLongCues, splitCueAtOffset, mergeCueWithPrevious, detectCueGaps, estimateEtaSeconds,
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, EXPORT_VIDEO_SPEC, formatEta, wrapChineseText,
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeBrandKit, introImagePrompt, titleCardFrame, titleLineRatio, wrapTitleLines, thumbnailTitle, summarizeCues, transcriptParagraphs,
-  normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
+  normalizeExportMode, exportModePlan, exportSummary, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
   recommendCut, scanPageState, assistantReply, setReferenceModel, powerDirectorMcpGuide, powerDirectorMcpInstructionFile,
-} from './lib.js?v=20261231-1620';
+} from './lib.js?v=20261231-1650';
 
 const $ = (id) => document.getElementById(id);
 // 輕量參考模型：邊界機率、詞庫、修正、翻譯記憶，載不到就用內建規則
-fetch('reference-model.json?v=20261231-1620').then((r) => r.ok ? r.json() : null)
+fetch('reference-model.json?v=20261231-1650').then((r) => r.ok ? r.json() : null)
   .then((model) => { if (model) setReferenceModel(model); }).catch(() => {});
 const els = {
   fileInput: $('file-input'), fileQueue: $('file-queue'), fileInfo: $('file-info'),
@@ -53,7 +53,7 @@ const els = {
   outroText: $('outro-text'), btnAiIntro: $('btn-ai-intro'), btnPreviewIntro: $('btn-preview-intro'),
   introStatus: $('intro-status'), introOverlay: $('intro-overlay'), assetOverlay: $('asset-overlay'),
   brandName: $('brand-name'), btnThumbnail: $('btn-thumbnail'), btnSummary: $('btn-summary'), summaryBox: $('summary-box'),
-  btnTranscriptView: $('btn-transcript-view'),
+  btnTranscriptView: $('btn-transcript-view'), btnFillerOneClick: $('btn-filler-oneclick'), cueStatus: $('cue-status'), exportSummary: $('export-summary'),
   assetImage: $('asset-image-input'), assetPosition: $('asset-position'), assetSize: $('asset-size'),
   assetMusic: $('asset-music-input'), musicVolume: $('music-volume'),
   assetClip: $('asset-clip-input'), assetList: $('asset-list'),
@@ -589,6 +589,10 @@ els.btnModeSeparate?.addEventListener('click', () => setExportMode('separate'));
 function renderParts() {
   renderAligned();
   const parts = currentParts();
+  if (els.exportSummary) els.exportSummary.textContent = exportSummary({
+    cueCount: state.cues.length, mode: state.exportMode,
+    hasVideo: Boolean(state.currentFile), partCount: parts.length,
+  });
   if (els.partList) {
     els.partList.innerHTML = '';
     if (parts.length > 1) {
@@ -1810,8 +1814,10 @@ els.btnTranslate.addEventListener('click', () => translateCurrent());
 $('btn-retranslate-all').addEventListener('click', () => translateCurrent({ force: true }));
 $('btn-natural').addEventListener('click', () => {
   if (!state.cues.length) return;
+  const beforeCount = state.cues.length;
   pushUndo('自然斷句');
   state.cues = naturalSegmentCues(state.cues, glossary(), { force: true });
+  setCueStatus(`自然斷句，${beforeCount}句變${state.cues.length}句，約10字一句、最多15字，可按復原`);
   state.issues = [
     ...detectIssues(state.cues, glossary()),
     ...translationCheckIssues(state.cues, translationTargets(), glossaryEntries()),
@@ -2038,11 +2044,50 @@ els.importInput.addEventListener('change', async () => {
 
 // ---------- 字幕列表渲染 ----------
 function highlightHtml(text) {
-  return highlightSegments(text, glossary()).map((seg) => {
-    const escaped = seg.text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    if (!seg.mark) return escaped;
-    return `<mark class="${seg.mark}" title="${seg.label}">${escaped}</mark>`;
-  }).join('');
+  // 只列標示重點，不把整句再抄一遍，列才不會又長又重複
+  const seen = new Set();
+  const chips = [];
+  for (const seg of highlightSegments(text, glossary())) {
+    if (!seg.mark) continue;
+    const key = `${seg.mark}|${seg.text}|${seg.label}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chips.push(`<mark class="${seg.mark}" title="${escapeHtml(seg.label)}">${escapeHtml(seg.label)} ${escapeHtml(seg.text)}</mark>`);
+  }
+  return chips.join(' ');
+}
+function setCueStatus(text) { if (els.cueStatus) els.cueStatus.textContent = text; }
+function focusCueTextarea(index, cursor = null, play = false) {
+  requestAnimationFrame(() => {
+    const row = document.querySelectorAll('.cue-row')[index];
+    const input = row?.querySelector('textarea[data-lang="zh"]');
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    const pos = cursor == null ? input.value.length : Math.max(0, Math.min(input.value.length, cursor));
+    input.setSelectionRange(pos, pos);
+    row.scrollIntoView({ block: 'nearest' });
+    const cue = state.cues[index];
+    if (play && cue && els.video.src) { els.video.currentTime = cue.start; els.video.play().catch(() => {}); }
+  });
+}
+function commitZhAfterSkip(textarea, cue) {
+  const nextText = cleanCueText(textarea.value);
+  if (nextText !== cue.text) {
+    pushUndo('改字');
+    cue.text = nextText;
+    markTranslationsStale([cue]);
+    refreshTranslationIssues();
+  }
+}
+function refreshFillerOneClick() {
+  if (!els.btnFillerOneClick) return;
+  const plan = state.cues.length ? userRulesPreview(state.cues, userRules(), glossary()) : null;
+  const count = plan ? plan.deletedCount + plan.replacedCount : 0;
+  els.btnFillerOneClick.disabled = !count;
+  els.btnFillerOneClick.textContent = count ? `一鍵去贅詞（${count}）` : '一鍵去贅詞';
+  els.btnFillerOneClick.title = count
+    ? `刪${plan.deletedCount}個贅詞、替換${plan.replacedCount}處，改${plan.sentenceCount}句，好多好像這類詞組不刪，按了可復原`
+    : '目前沒有可刪的贅詞，好多好像這類詞組本來就不刪';
 }
 function alignedCueFor(lang, cue, index) {
   const track = state.alignedTracks[lang]?.cues;
@@ -2068,6 +2113,7 @@ function renderCues() {
     autosave();
   }
   const has = state.cues.length > 0;
+  refreshFillerOneClick();
   $('btn-export-srt').disabled = !has;
   for (const lang of ['en', 'th']) {
     $(`btn-export-${lang}-srt`).disabled = !has
@@ -2122,14 +2168,13 @@ function renderCues() {
     }).join('');
     const cps = (cue.text || '').replace(/\s/g, '').length / Math.max(0.1, cue.end - cue.start);
     row.innerHTML = `
-      <div class="cue-index">${i + 1}<span class="cue-cps${cps > 20 ? ' warn' : ''}">${cps.toFixed(0)}字/秒</span></div>
+      <div class="cue-index" title="${cps.toFixed(0)}字/秒">${i + 1}${cps > 12 ? `<span class="cue-cps warn">${cps.toFixed(0)}字/秒</span>` : ''}</div>
       <div class="cue-times">
         <input aria-label="開始" value="${formatClock(cue.start, true)}">
         <input aria-label="結束" value="${formatClock(cue.end, true)}">
       </div>
       <div class="cue-main">
-        <label class="cue-lang">中文</label>
-        <textarea rows="1" data-lang="zh">${escapeHtml(cue.text)}</textarea>
+        <textarea rows="1" data-lang="zh" aria-label="中文第${i + 1}句，Enter在游標處拆句，句首Backspace合併上一句，Alt加上下鍵換句" title="Enter拆句，句首Backspace合併，Alt+↑↓換句">${escapeHtml(cue.text)}</textarea>
         <div class="cue-highlight">${highlightHtml(cue.text)}</div>
         ${translationHtml}
         ${state.pendingCorrection && state.pendingCorrection.cueId === cue.id
@@ -2139,8 +2184,8 @@ function renderCues() {
           <button class="small" data-act="jump">跳播</button>
           <button class="small" data-act="loop">循環</button>
           ${langs.length ? '<button class="small" data-act="retranslate">重翻</button>' : ''}
-          <button class="small" data-act="split">拆句</button>
-          <button class="small" data-act="merge-prev">合併上</button>
+          <button class="small" data-act="split" title="在游標處拆，沒放游標就從中間拆">拆句</button>
+          <button class="small" data-act="merge-prev" title="或在句首按Backspace">合併上</button>
           <button class="small" data-act="merge-next">合併下</button>
           <button class="small" data-act="delete">刪除</button>
         </div>
@@ -2158,21 +2203,86 @@ function renderCues() {
       endInput.value = formatClock(cue.end, true);
     });
     textarea.addEventListener('focus', () => { textarea.dataset.before = textarea.value; });
-    textarea.addEventListener('change', () => {
+    const commitZh = () => {
+      if (textarea.dataset.skipChange) return false;
       const before = textarea.dataset.before || cue.text;
+      const nextText = cleanCueText(textarea.value);
+      if (nextText === cue.text) return false;
       pushUndo('改字');
-      cue.text = cleanCueText(textarea.value);
+      cue.text = nextText;
+      cue.keepLong = [...nextText].length > 15 ? cue.keepLong : false;
       const rule = correctionRule(before, cue.text);
       state.pendingCorrection = rule ? { cueId: cue.id, rule } : null;
-      textarea.value = cue.text;
       markTranslationsStale([cue]);
-      row.querySelector('.cue-highlight').innerHTML = highlightHtml(cue.text);
       refreshTranslationIssues();
       renderIssues();
-      renderCues();
-      autosave();
+      return true;
+    };
+    textarea.addEventListener('change', () => {
+      if (commitZh()) { renderCues(); autosave(); }
+    });
+    // 鍵盤校對：Enter游標處拆句、句首Backspace合併上一句、Alt+上下換句並跳播、Ctrl+Enter下一句
+    textarea.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      const atStart = textarea.selectionStart === 0 && textarea.selectionEnd === 0;
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        textarea.dataset.skipChange = '1';
+        commitZhAfterSkip(textarea, cue);
+        renderCues(); autosave();
+        focusCueTextarea(Math.min(state.cues.length - 1, i + 1), 0, true);
+      } else if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        const offset = textarea.selectionStart ?? textarea.value.length;
+        if (offset <= 0 || offset >= textarea.value.length) {
+          textarea.dataset.skipChange = '1';
+          commitZhAfterSkip(textarea, cue);
+          renderCues(); autosave();
+          focusCueTextarea(Math.min(state.cues.length - 1, i + 1), 0, true);
+          setCueStatus('游標放句中按Enter才拆句，已跳下一句');
+          return;
+        }
+        pushUndo('拆句');
+        cue.text = textarea.value;
+        const result = splitCueAtOffset(state.cues, i, offset);
+        if (!result) { state.undoStack.pop(); return; }
+        textarea.dataset.skipChange = '1';
+        state.cues = result.cues;
+        markTranslationsStale([state.cues[i], state.cues[i + 1]]);
+        setCueStatus(`已拆成兩句，Enter繼續拆，句首Backspace合併`);
+        renderAll(); autosave();
+        focusCueTextarea(result.focusIndex, result.cursor, true);
+      } else if (event.key === 'Backspace' && atStart && i > 0) {
+        event.preventDefault();
+        pushUndo('合併上');
+        cue.text = cleanCueText(textarea.value);
+        const result = mergeCueWithPrevious(state.cues, i);
+        if (!result) { state.undoStack.pop(); return; }
+        textarea.dataset.skipChange = '1';
+        state.cues = result.cues;
+        setCueStatus('已合併上一句，可按復原');
+        renderAll(); autosave();
+        focusCueTextarea(result.focusIndex, result.cursor, false);
+      } else if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        event.preventDefault();
+        textarea.dataset.skipChange = '1';
+        commitZhAfterSkip(textarea, cue);
+        renderCues(); autosave();
+        const target = Math.max(0, Math.min(state.cues.length - 1, i + (event.key === 'ArrowDown' ? 1 : -1)));
+        focusCueTextarea(target, 0, true);
+      } else if (event.key === 'Escape') {
+        textarea.blur();
+      }
     });
     row.querySelectorAll('textarea[data-lang]:not([data-lang="zh"])').forEach((input) => {
+      input.addEventListener('keydown', (event) => {
+        if (event.isComposing) return;
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          input.blur();
+          focusCueTextarea(Math.min(state.cues.length - 1, i + 1), 0, true);
+        }
+      });
       input.addEventListener('change', () => {
         pushUndo('改譯文');
         const lang = input.dataset.lang;
@@ -2237,33 +2347,36 @@ function cueAction(act, cue, i) {
   else if (act === 'retranslate') { translateCurrent({ force: true, onlyCueId: cue.id }); }
   else if (act === 'loop') { state.loopCueId = cue.id; els.video.currentTime = cue.start; els.video.play(); }
   else if (act === 'split') {
+    const input = document.querySelectorAll('.cue-row')[i]?.querySelector('textarea[data-lang="zh"]');
+    let offset = input && document.activeElement === input ? input.selectionStart : null;
+    if (offset == null || offset <= 0 || offset >= cue.text.length) {
+      offset = Math.floor(cue.text.length / 2);
+      const punct = cue.text.lastIndexOf('，', offset + 4);
+      if (punct > cue.text.length * 0.3) offset = punct + 1;
+    }
     pushUndo('拆句');
-    const text = cue.text;
-    let cut = Math.floor(text.length / 2);
-    const punct = text.lastIndexOf('，', cut + 4);
-    if (punct > text.length * 0.3) cut = punct;
-    const ratio = cut / text.length;
-    const mid = cue.start + (cue.end - cue.start) * ratio;
-    const second = { id: uid(), start: mid, end: cue.end, text: cleanCueText(text.slice(cut + (text[cut] === '，' ? 1 : 0))) };
-    cue.text = cleanCueText(text.slice(0, cut));
-    cue.end = mid;
-    markTranslationsStale([cue]);
-    state.cues.splice(i + 1, 0, second);
+    const result = splitCueAtOffset(state.cues, i, offset);
+    if (!result) { state.undoStack.pop(); setCueStatus('這句太短，拆不了'); return; }
+    state.cues = result.cues;
+    setCueStatus('已拆成兩句，可按復原');
     renderAll(); autosave();
+    focusCueTextarea(result.focusIndex, result.cursor, true);
   } else if (act === 'merge-prev' && i > 0) {
     pushUndo('合併上');
-    state.cues[i - 1].text = cleanCueText(state.cues[i - 1].text + '，' + cue.text);
-    state.cues[i - 1].end = cue.end;
-    markTranslationsStale([state.cues[i - 1]]);
-    state.cues.splice(i, 1);
+    const result = mergeCueWithPrevious(state.cues, i);
+    if (!result) { state.undoStack.pop(); return; }
+    state.cues = result.cues;
+    setCueStatus('已合併上一句，可按復原');
     renderAll(); autosave();
+    focusCueTextarea(result.focusIndex, result.cursor, false);
   } else if (act === 'merge-next' && i < state.cues.length - 1) {
     pushUndo('合併下');
-    cue.text = cleanCueText(cue.text + '，' + state.cues[i + 1].text);
-    cue.end = state.cues[i + 1].end;
-    markTranslationsStale([cue]);
-    state.cues.splice(i + 1, 1);
+    const result = mergeCueWithPrevious(state.cues, i + 1);
+    if (!result) { state.undoStack.pop(); return; }
+    state.cues = result.cues;
+    setCueStatus('已合併下一句，可按復原');
     renderAll(); autosave();
+    focusCueTextarea(result.focusIndex, result.cursor, false);
   } else if (act === 'delete') {
     pushUndo('刪除');
     state.cues.splice(i, 1);
@@ -2276,6 +2389,28 @@ $('btn-add-cue').addEventListener('click', () => {
   state.cues.push({ id: uid(), start: t, end: t + 3, text: '' });
   state.cues.sort((a, b) => a.start - b.start);
   renderAll(); autosave();
+});
+
+// 全域快捷鍵（打字時不觸發）：Space播放暫停、Ctrl+Z復原、Ctrl+S下載SRT、Alt+F一鍵去贅詞
+document.addEventListener('keydown', (event) => {
+  const target = event.target;
+  const typing = target?.closest?.('input,textarea,select,[contenteditable="true"]');
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !typing) {
+    event.preventDefault(); els.btnUndo.click(); return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    event.preventDefault();
+    if (state.cues.length) { downloadWholeSrt(); setCueStatus('中文SRT已下載'); }
+    return;
+  }
+  if (typing) return;
+  if (event.altKey && event.key.toLowerCase() === 'f') {
+    event.preventDefault(); els.btnFillerOneClick?.click(); return;
+  }
+  if (event.key === ' ' && els.video.src && !target?.closest?.('button,a,summary')) {
+    event.preventDefault();
+    if (els.video.paused) els.video.play().catch(() => {}); else els.video.pause();
+  }
 });
 
 // ---------- 預覽同步與快速校對 ----------
@@ -2378,10 +2513,8 @@ $('btn-filler-preview').addEventListener('click', () => {
     (plan.items.length > 30 ? `<p class="note">共${plan.items.length}項</p>` : '');
   els.btnFillerApply.disabled = false;
 });
-els.btnFillerApply.addEventListener('click', () => {
-  if (!state.fillerPlan) return;
-  const plan = state.fillerPlan;
-  pushUndo('套用規則');
+function applyFillerPlan(plan, statusEl) {
+  pushUndo('去贅詞');
   if (!state.preTrimCues.length) state.preTrimCues = JSON.parse(JSON.stringify(state.cues));
   const beforeById = new Map(state.cues.map((cue) => [cue.id, cue]));
   state.cues = applyUserRules(state.cues, plan).map((cue) => {
@@ -2398,10 +2531,23 @@ els.btnFillerApply.addEventListener('click', () => {
     return merged;
   });
   refreshTranslationIssues();
-  els.fillerPreview.innerHTML = `<p class="note">已套用，刪${plan.deletedCount}，替換${plan.replacedCount}</p>`;
+  const msg = `已刪${plan.deletedCount}個贅詞${plan.replacedCount ? `、替換${plan.replacedCount}處` : ''}，改${plan.sentenceCount}句，好多好像沒刪，可按復原`;
+  if (statusEl) statusEl.innerHTML = `<p class="note">${msg}</p>`;
+  setCueStatus(msg);
   state.fillerPlan = null;
   els.btnFillerApply.disabled = true;
   renderAll(); autosave();
+}
+els.btnFillerApply.addEventListener('click', () => {
+  if (!state.fillerPlan) return;
+  applyFillerPlan(state.fillerPlan, els.fillerPreview);
+});
+// 一鍵去贅詞：不用先預覽再套用，排除法保留好多好像，套完可復原
+els.btnFillerOneClick?.addEventListener('click', () => {
+  if (!state.cues.length) return;
+  const plan = userRulesPreview(state.cues, userRules(), glossary());
+  if (!plan.items.length) { setCueStatus('沒有可刪的贅詞，好多好像這類詞組本來就不刪'); return; }
+  applyFillerPlan(plan, els.fillerPreview);
 });
 
 // ---------- 後段集中確認清單 ----------

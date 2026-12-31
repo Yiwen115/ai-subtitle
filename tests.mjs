@@ -11,7 +11,7 @@ import {
   parseGlossaryEntries, protectTranslationText, restoreProtectedText,
   validateTranslation, validateBackTranslation, translateCues,
   translationCheckIssues, cuesToBilingualSrt, bilingualSrtDownload,
-  normalizeTranslationTargets, naturalSegmentCues, segmentLongCues, naturalSplitText, wrapChineseText,
+  normalizeTranslationTargets, naturalSegmentCues, segmentLongCues, splitCueAtOffset, mergeCueWithPrevious, exportSummary, naturalSplitText, wrapChineseText,
   MAX_CHINESE_LINE_CHARS, detectCueGaps, estimateEtaSeconds, formatEta, cuesToTxt, issuesToTxt, chaptersToTxt,
   waveformPeaks, clampCueDrag, displayCueAt, normalizeSubtitleStyle, subtitleDisplayText,
   correctionRule, mergeCorrectionRule, pickRecorderMime, RECORDER_MIME_CANDIDATES, EXPORT_VIDEO_SPEC,
@@ -1069,8 +1069,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1620'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1620"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1650'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1650"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1493,7 +1493,7 @@ check('參考模型斷句詞庫修正翻譯記憶與三語對齊', () => {
   assert.equal(naturalSegmentCues(aligned, []).length, 2, '對齊句不合併重切');
   assert.ok(wrapChineseText(aligned[0].text).split('\n').every((l) => [...l].length <= 15), '長句匯出逐行15字');
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes("fetch('reference-model.json?v=20261231-1620')"), '網站載入模型');
+  assert.ok(app.includes("fetch('reference-model.json?v=20261231-1650')"), '網站載入模型');
   assert.ok(app.includes('preserveAligned'), '對照軌存在時保留對齊');
 });
 
@@ -1508,4 +1508,58 @@ checkAsync('翻譯記憶命中不打翻譯器，詞庫譯法受保護', async ()
   assert.equal(result.cues[0].translations.en, 'Next,');
   assert.equal(result.cues[0].translations.th, 'ต่อไป');
   assert.equal(calls, 2, '只有非記憶句打翻譯器');
+});
+
+check('鍵盤校對拆合、專有名詞標示、一鍵去贅詞、匯出說明', () => {
+  const cues = [
+    { id: 'a', start: 0, end: 6, text: '好，我們講水下文化資產的價值', translations: { en: 'value' } },
+    { id: 'b', start: 6, end: 10, text: '好多同學都覺得好像很難' },
+  ];
+  const split = splitCueAtOffset(cues, 0, 8);
+  assert.equal(split.cues.length, 3);
+  assert.equal(split.cues[0].text, '好，我們講水下文');
+  assert.equal(split.cues[1].text, '化資產的價值');
+  assert.ok(split.cues[0].end > 0.3 && split.cues[1].start === split.cues[0].end && split.cues[1].end === 6, '拆句時間連續不重疊');
+  assert.equal(split.focusIndex, 1);
+  assert.equal(split.cues[1].translationStatus.en, 'stale', '拆句後譯文待重翻不冒充');
+  assert.equal(splitCueAtOffset(cues, 0, 0), null, '句首Enter不拆');
+  assert.equal(splitCueAtOffset(cues, 0, cues[0].text.length), null, '句尾Enter不拆');
+  const merged = mergeCueWithPrevious(split.cues, 1);
+  assert.equal(merged.cues.length, 2);
+  assert.equal(merged.cursor, split.cues[0].text.length, '合併後游標在接點');
+  assert.ok(!merged.cues[0].text.includes('，，'), '合併不硬加逗號');
+  const longMerged = mergeCueWithPrevious([
+    { id: 'x', start: 0, end: 4, text: '我們臺灣四周海域的水下' },
+    { id: 'y', start: 4, end: 8, text: '文化資產調查結果很重要' },
+  ], 1);
+  assert.equal(segmentLongCues(longMerged.cues, []).length, 1, '手動合併的長句不被自動拆回去');
+  // 標示：專有名詞、疑聽錯、贅詞分開，好多好像不標贅詞
+  const segs = highlightSegments('好，我們把中養承諾講完，水下文化資產很重要', ['終養承諾', '水下文化資產']);
+  assert.ok(segs.some((x) => x.mark === 'filler' && x.text === '好'), '單獨好標贅詞');
+  assert.ok(segs.some((x) => x.mark === 'near' && x.text === '中養承諾' && x.label.includes('終養承諾')), '疑聽錯標示');
+  assert.ok(segs.some((x) => x.mark === 'glossary' && x.text === '水下文化資產'), '專有名詞標示');
+  const keep = highlightSegments('好多同學覺得好像很好看', []);
+  assert.ok(!keep.some((x) => x.mark === 'filler'), '好多好像好看不標贅詞');
+  assert.ok(!detectIssues(cues, ['水下文化資產']).some((i) => i.category === 'term-check' && i.term.includes('好')), '贅詞不混進專有名詞確認');
+  // 一鍵去贅詞用的同一套預覽：排除法保留詞組
+  const plan = userRulesPreview(cues, parseUserRules('嗯\n啊\n呃\n欸\n好', ''), ['水下文化資產']);
+  assert.equal(plan.deletedCount, 1, '只刪單獨的好');
+  assert.equal(plan.items[0].after.includes('水下文化資產'), true);
+  assert.ok(!plan.items.some((i) => i.cueId === 'b'), '好多好像那句不動');
+  // 匯出說明一句講清
+  assert.ok(exportSummary({ cueCount: 0 }).includes('還沒有字幕'));
+  assert.ok(exportSummary({ cueCount: 120, mode: 'together', hasVideo: true, partCount: 2 }).includes('字幕版影片加SRT'));
+  assert.ok(exportSummary({ cueCount: 120, mode: 'separate', hasVideo: true }).includes('乾淨影片加SRT'));
+  assert.ok(exportSummary({ cueCount: 120, hasVideo: false }).includes('只下載SRT'));
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  for (const needle of ['btn-filler-oneclick', 'splitCueAtOffset(state.cues, i, offset)', 'mergeCueWithPrevious(state.cues, i)', "event.altKey && (event.key === 'ArrowDown'", 'exportSummary({']) {
+    assert.ok(app.includes(needle), `app要有${needle}`);
+  }
+  for (const needle of ['一鍵去贅詞', 'Enter拆句', 'export-summary', '其他格式與樣式']) {
+    assert.ok(html.includes(needle), `html要有${needle}`);
+  }
+  assert.ok(css.includes('.cue-row:focus-within .cue-actions'), '動作鈕編輯時才出現');
+  assert.ok(css.includes('mark.near'), '疑聽錯標示樣式');
 });

@@ -2372,7 +2372,7 @@ export function ruleBasedIntroOutro(cues, fileName = '', partIndex = 1, partCoun
   const topic = shorten(list.find((c) => cleanCueText(c.text).length >= 6)?.text || '', 20);
   const subtitle = [partLabel, topic && topic !== title ? topic : ''].filter(Boolean).join('，');
   const outro = partCount > 1 && partIndex < partCount ? '下集見' : '謝謝觀看';
-  return normalizeIntroOutro({ enabled: true, title, subtitle, outro, introSeconds: 3, outroSeconds: 3 });
+  return normalizeIntroOutro({ enabled: true, title, subtitle, outro, introSeconds: 2.5, outroSeconds: 2.5 });
 }
 
 // ---------- 品牌套件與AI片頭片尾（概念參考HyperFrames/html-video/Vedit的brand kit與字卡，只借概念未複製程式碼） ----------
@@ -2385,9 +2385,9 @@ export function normalizeBrandKit(input = {}) {
 // 生圖提示只描述畫面、不把中文標題丟給模型畫字，避免AI亂字，標題由字卡疊上去
 export function introImagePrompt(title = '', subtitle = '') {
   const topic = cleanCueText(`${title} ${subtitle}`).slice(0, 60);
-  return `Clean educational video title background about ${topic || 'learning'}, wide 16:9 composition, `
-    + 'black white and subtitle-yellow (#ffd21f) palette, simple editorial shapes, soft light, '
-    + 'large empty negative space in the center for a title, no text, no letters, no words, no logo, no watermark';
+  return `Dark cinematic video editing room about ${topic || 'learning'}, wide 16:9 composition, `
+    + 'large monitor with subtitle timeline tracks and waveform, black and deep grey palette with subtitle-yellow (#ffd21f) accent light, '
+    + 'moody soft glow, large empty dark negative space in the lower-left for a title, no text, no letters, no words, no logo, no watermark';
 }
 // 片頭標題斷行：平衡分行、每行不超過上限，長標題不再被預覽框切掉
 export function wrapTitleLines(title = '', maxPerLine = 11) {
@@ -2438,6 +2438,7 @@ export function titleCardFrame(progress = 1) {
     logoRatio: ease(p / 0.28), logoScale: Math.max(0, back(p / 0.32)),
     brandAlpha: ease((p - 0.2) / 0.25), titleRatio: ease((p - 0.32) / 0.45),
     titleAlpha: ease((p - 0.32) / 0.3), subAlpha: ease((p - 0.68) / 0.28),
+    playheadRatio: p, timelineAlpha: ease(p / 0.2),
     imageScale: 1.06 - 0.06 * ease(p) };
 }
 // 標題第i行在整體進度下的揭開比例，逐行錯開

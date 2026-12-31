@@ -1013,8 +1013,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1455'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1455"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1525'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1525"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1129,7 +1129,7 @@ check('AI片頭片尾生圖備案與品牌套件封面摘要逐字稿',()=>{
   const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
   const worker=readFileSync(new URL('./worker/src/index.js',import.meta.url),'utf8');
   for(const id of ['brand-name','btn-thumbnail','btn-summary','summary-box','btn-transcript-view']) assert.ok(html.includes(`id="${id}"`),id);
-  assert.ok(app.includes("cloudFetch('/intro-image'")); assert.ok(app.includes('字幕黃動畫字卡'));
+  assert.ok(app.includes("cloudFetch('/intro-image'")); assert.ok(app.includes('暗色剪輯室片頭'));
   assert.ok(app.includes('drawTitleCard(ctx, canvas, io.title, io.subtitle, phaseProgress)'),'匯出帶動畫進度');
   assert.ok(worker.includes('@cf/black-forest-labs/flux-1-schnell') && worker.includes("'/intro-image'"));
   const readme=readFileSync(new URL('./README.md',import.meta.url),'utf8');
@@ -1232,4 +1232,28 @@ check('片頭Logo動畫標題斷行不溢出預覽重播',()=>{
   assert.ok(css.includes('max-width:88%')&&css.includes('overflow-wrap:anywhere'),'標題不溢出');
   assert.ok(css.includes('@keyframes intro-logo-pop')&&css.includes('@keyframes intro-line-in'),'Logo與標題動畫');
   assert.ok(css.includes('prefers-reduced-motion'),'減少動態也看得到完整片頭');
+});
+check('OvO全屏片頭暗剪輯室左下標題播放頭跳過不擋按鈕',()=>{
+  assert.equal(titleCardFrame(0).playheadRatio,0);
+  assert.equal(titleCardFrame(.5).playheadRatio,.5,'播放頭線性走2.5秒');
+  assert.equal(titleCardFrame(1).playheadRatio,1);
+  assert.equal(ruleBasedIntroOutro([{start:0,end:3,text:'水下文化資產的價值'}],'2-2.mp4').introSeconds,2.5);
+  assert.match(introImagePrompt('水下文化資產','上集'),/editing room/);
+  assert.match(introImagePrompt('水下文化資產','上集'),/lower-left/);
+  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+  const css=readFileSync(new URL('./styles.css',import.meta.url),'utf8');
+  assert.ok(app.includes('drawEditingRoom'),'無AI圖用canvas暗色剪輯室');
+  assert.ok(app.includes('intro-bg-canvas')&&app.includes('intro-black-overlay'),'全屏背景加黑遮罩');
+  assert.ok(app.includes('state.introImage')&&app.includes('els.introOverlay.style.backgroundImage'),'有AI圖用AI圖');
+  assert.ok(app.includes('logo-play')&&app.includes('logo-line'),'Logo三角加字幕線');
+  assert.ok(app.includes('intro-timeline')&&app.includes('intro-playhead'),'時間軸播放頭');
+  assert.ok(app.includes('intro-skip')&&app.includes('跳過'),'可跳過');
+  assert.ok(app.includes('document.body.append(els.introOverlay)'),'全屏掛body');
+  assert.ok(app.includes('setTimeout(finish, 5000)'),'片頭片尾各2.5秒');
+  assert.ok(css.includes('#intro-overlay{position:fixed;inset:0'),'全屏');
+  assert.ok(css.includes('pointer-events:none'),'不擋底下按鈕可先按');
+  assert.ok(css.includes('.intro-skip{')&&css.includes('pointer-events:auto'),'只有跳過鈕可點');
+  assert.ok(css.includes('.intro-content{position:absolute;left:7vw;bottom:15vh'),'桌機標題左下');
+  assert.ok(css.includes('@media(max-width:700px)')&&css.includes('align-items:center;text-align:center'),'手機標題置中');
+  assert.ok(css.includes('animation:intro-playhead 2.5s linear both'),'播放頭2.5秒');
 });

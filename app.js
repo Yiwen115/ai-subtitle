@@ -14,7 +14,7 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
-} from './lib.js?v=20261231-1358';
+} from './lib.js?v=20261231-1402';
 
 const $ = (id) => document.getElementById(id);
 const els = {

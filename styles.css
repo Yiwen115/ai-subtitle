@@ -270,7 +270,7 @@ mark.term{background:var(--term-bg);color:#a9e5c3;padding:0 2px}
 .aligned-row span{color:var(--muted);font-size:13px;word-break:break-all}
 
 /* ===== 三步驟精靈：第一眼只有放影片、放字幕、完成上下集 ===== */
-body.wizard-mode{background:#f6f6f4;color:#17171a;padding-bottom:0}
+body.wizard-export-mode{background:#f6f6f4;color:#17171a;padding-bottom:0}
 body.wizard-mode .editor,body.wizard-mode .tabbar,body.wizard-mode .steps,
 body.wizard-mode #btn-auto{display:none}
 body:not(.wizard-mode) .wizard{display:none}
@@ -311,10 +311,10 @@ body.wizard-mode #btn-toggle-editor{background:#17171a;color:#fff;border-color:#
   font-size:18px;font-weight:900;cursor:pointer;text-align:center;margin-top:auto}
 .wizard-primary:hover:not(:disabled){background:#00967f}
 .wizard-primary:disabled{background:#d8d8d3;color:#7a7a80;cursor:not-allowed;opacity:1}
-.wizard-mode{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.wizard-mode button{min-height:48px;border-radius:12px;background:#f6f6f4;border:1px solid #e4e4e0;
+.wizard-export-mode{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.wizard-export-mode button{min-height:48px;border-radius:12px;background:#f6f6f4;border:1px solid #e4e4e0;
   color:#5c5c63;font-weight:800;padding:10px 6px}
-.wizard-mode button[aria-pressed="true"]{background:#17171a;color:#fff;border-color:#17171a}
+.wizard-export-mode button[aria-pressed="true"]{background:#17171a;color:#fff;border-color:#17171a}
 .wizard-progress{height:8px;border-radius:99px;background:#efefec;overflow:hidden}
 #wizard-progress-bar{height:100%;width:0;background:#00a88f;transition:width .3s}
 .wizard-result{display:grid;gap:6px;font-weight:700;color:#0a7c6c;font-size:15px}
@@ -348,8 +348,8 @@ button:disabled{opacity:.55;color:#c9c9cf}
   .wizard-steps{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
   .wizard-card{grid-column:1/-1}
   .wizard-card>*{min-width:0;max-width:100%}
-  .wizard-primary,.wizard-mode button{white-space:normal;word-break:keep-all;overflow-wrap:normal;line-height:1.35}
-  .wizard-mode{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .wizard-primary,.wizard-export-mode button{white-space:normal;word-break:keep-all;overflow-wrap:normal;line-height:1.35}
+  .wizard-export-mode{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .wizard-langs li{min-width:0}
   .wizard-langs span,.wizard-langs em{white-space:nowrap}
 }

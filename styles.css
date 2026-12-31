@@ -270,7 +270,7 @@ mark.term{background:var(--term-bg);color:#a9e5c3;padding:0 2px}
 .aligned-row span{color:var(--muted);font-size:13px;word-break:break-all}
 
 /* ===== 三步驟精靈：第一眼只有放影片、放字幕、完成上下集 ===== */
-body.wizard-export-mode{background:#f6f6f4;color:#17171a;padding-bottom:0}
+body.wizard-mode{background:#f6f6f4;color:#17171a;padding-bottom:0}
 body.wizard-mode .editor,body.wizard-mode .tabbar,body.wizard-mode .steps,
 body.wizard-mode #btn-auto{display:none}
 body:not(.wizard-mode) .wizard{display:none}
@@ -360,3 +360,22 @@ button:disabled{opacity:.55;color:#c9c9cf}
   .wizard-steps{display:flex;flex-direction:column;width:100%}
   .wizard-card{box-sizing:border-box;width:100%;flex:0 0 auto}
 }
+
+.block-chooser{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:28px}
+.block-card{display:grid;gap:8px;text-align:left;align-content:start;min-height:132px;padding:24px;background:#fff;color:#17171a;border:1px solid #e4e4e0;border-radius:20px}
+.block-card strong{font-size:26px;line-height:1.25}
+.block-card span{color:#5c5c63;font-size:16px;line-height:1.5}
+.block-card[aria-pressed="true"]{border-color:#00a88f;box-shadow:0 0 0 3px rgba(0,168,143,.16)}
+.wizard[data-block="subtitle"] #wizard-step-1{display:none}
+.wizard[data-block="subtitle"] .wizard-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+.wizard[data-block="ai"] #wizard-step-2,.wizard[data-block="ai"] .wizard-export-mode{display:none}
+.wizard[data-block="ai"] .wizard-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (max-width:900px){.block-chooser{grid-template-columns:1fr}.block-card{min-height:0}
+.wizard[data-block="subtitle"] .wizard-steps,.wizard[data-block="ai"] .wizard-steps{display:flex;flex-direction:column}}
+
+.block-select-label{display:block;font-weight:900;font-size:18px;margin-bottom:8px;color:#17171a}
+.block-select{width:100%;max-width:520px;min-height:60px;font-size:22px;font-weight:800;padding:12px 16px;border:2px solid #17171a;border-radius:14px;background:#fff;color:#17171a}
+#block-desc{margin:10px 0 24px}
+.wizard[data-block="generate"] #wizard-step-2,.wizard[data-block="generate"] .wizard-export-mode{display:none}
+.wizard[data-block="generate"] .wizard-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (max-width:900px){.wizard[data-block="generate"] .wizard-steps{display:flex;flex-direction:column}}

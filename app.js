@@ -14,7 +14,7 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
-} from './lib.js?v=20261231-1404';
+} from './lib.js?v=20261231-1410';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -750,9 +750,8 @@ els.btnAlignedSplit?.addEventListener('click', async () => {
   });
   const srtReport = `切點 ${formatClock(cut)}，已下載${plan.files.length}個SRT。${plan.reports.join('，')}`;
   if (!state.currentFile) {
-    els.alignedReport.textContent = `${srtReport}。選影片才能一起切上集影片與下集影片`;
-    els.videoExportStatus.textContent = '選影片後再按一次對照分段，就會一起切上集影片與下集影片';
-    document.querySelector('.panel-left')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    els.alignedReport.textContent = `${srtReport}。沒有影片，只下載字幕上下集`;
+    els.videoExportStatus.textContent = '沒有影片，只下載字幕上下集';
     return;
   }
   if (!plan.video.valid) {
@@ -2697,6 +2696,15 @@ wizardEls.toggle?.addEventListener('click', () => {
   if (toEditor) drawWaveform();
   window.scrollTo({ top: 0 });
 });
+let wizardBlock = null;
+const blockDesc = { subtitle: '只放中英泰字幕，影片可不放，切上下集下載SRT', ai: '只放影片，AI產生字幕並剪好一部片', both: '影片跟字幕一起切上下集，可選燒進或分開', generate: '只放影片，AI產生繁體字幕下載SRT，不剪片' };
+$('block-select')?.addEventListener('change', (e) => {
+  wizardBlock = e.target.value || null;
+  if (wizardBlock) wizardEls.root.dataset.block = wizardBlock; else delete wizardEls.root.dataset.block;
+  document.querySelector('.wizard-steps')?.toggleAttribute('hidden', !wizardBlock);
+  const desc = $('block-desc'); if (desc) desc.textContent = blockDesc[wizardBlock] || '選好只會顯示那個區塊';
+  syncWizard();
+});
 function wizardHasSubs() {
   return ['zh', 'en', 'th'].some((l) => state.alignedTracks[l]?.cues?.length) || state.cues.length > 0;
 }
@@ -2707,12 +2715,12 @@ function syncWizard() {
   const busy = state.autoRunning || state.transcribing || state.exportingVideo || state.completingFilm;
   $('wizard-step-1')?.classList.toggle('is-done', hasVideo);
   $('wizard-step-2')?.classList.toggle('is-done', hasSubs);
-  $('wizard-step-1')?.classList.toggle('is-current', !hasVideo);
-  $('wizard-step-2')?.classList.toggle('is-current', hasVideo && !hasSubs);
-  $('wizard-step-3')?.classList.toggle('is-current', hasVideo && hasSubs);
+  $('wizard-step-1')?.classList.toggle('is-current', !hasVideo && !hasSubs);
+  $('wizard-step-2')?.classList.toggle('is-current', !hasSubs);
+  $('wizard-step-3')?.classList.toggle('is-current', hasVideo || hasSubs);
   wizardEls.videoStatus.textContent = hasVideo
     ? `${state.currentFile.name}${state.duration ? `，${formatClock(state.duration)}` : ''}`
-    : '還沒放影片';
+    : '影片可不放，只放字幕也可以';
   for (const lang of ['zh', 'en', 'th']) {
     const li = $(`wizard-lang-${lang}`);
     const track = state.alignedTracks[lang];
@@ -2731,10 +2739,12 @@ function syncWizard() {
   const report = els.alignedReport?.textContent?.trim();
   wizardEls.progressText.textContent = busy
     ? (progress || '處理中')
-    : (report || (hasVideo ? '可以按完成上下集了' : '先放影片'));
-  wizardEls.progressBar.style.width = els.progressBar?.style.width || (hasVideo && hasSubs ? '66%' : hasVideo ? '33%' : '0');
-  wizardEls.finish.disabled = busy || !hasVideo;
-  wizardEls.finish.textContent = busy ? '處理中' : '完成上下集';
+    : (report || (!wizardBlock ? '先選上面的區塊' : wizardBlock === 'subtitle' ? (hasSubs ? '可以按完成，只下載中英泰字幕上下集' : '放中英泰字幕，影片可不放') : wizardBlock === 'ai' || wizardBlock === 'generate' ? (hasVideo ? '可以按完成了' : '放影片，字幕AI自己產生') : (hasVideo && hasSubs ? '可以按完成上下集了' : '影片跟字幕都要放')));
+  wizardEls.progressBar.style.width = els.progressBar?.style.width || (hasVideo || hasSubs ? '66%' : '0');
+  wizardEls.finish.disabled = busy || !wizardBlock || (wizardBlock === 'subtitle' ? !hasSubs : wizardBlock === 'ai' || wizardBlock === 'generate' ? !hasVideo : !(hasVideo && hasSubs));
+  wizardEls.finish.textContent = busy ? '處理中' : wizardBlock === 'subtitle' ? '完成字幕上下集' : wizardBlock === 'ai' ? 'AI完成一部片' : wizardBlock === 'generate' ? 'AI產生字幕'  : '完成上下集';
+  if (wizardEls.modeTogether) wizardEls.modeTogether.disabled = wizardBlock !== 'both' || !hasVideo;
+  if (wizardEls.modeSeparate) wizardEls.modeSeparate.disabled = wizardBlock !== 'both' || !hasVideo;
   const separate = state.exportMode === 'separate';
   wizardEls.modeTogether?.setAttribute('aria-pressed', String(!separate));
   wizardEls.modeSeparate?.setAttribute('aria-pressed', String(separate));
@@ -2742,10 +2752,11 @@ function syncWizard() {
 }
 wizardEls.modeTogether?.addEventListener('click', () => { els.btnModeTogether?.click(); syncWizard(); });
 wizardEls.modeSeparate?.addEventListener('click', () => { els.btnModeSeparate?.click(); syncWizard(); });
-wizardEls.finish?.addEventListener('click', () => {
+wizardEls.finish?.addEventListener('click', async () => {
   wizardEls.result.textContent = '';
-  if (wizardHasSubs() && els.btnAlignedSplit && !els.btnAlignedSplit.disabled) els.btnAlignedSplit.click();
-  else els.btnAuto?.click();
+  if (wizardBlock === 'generate') { await runAuto(0); if (state.cues.length) $('btn-export-srt')?.click(); }
+  else if (wizardBlock === 'ai') els.btnAuto?.click();
+  else if (wizardHasSubs() && els.btnAlignedSplit && !els.btnAlignedSplit.disabled) els.btnAlignedSplit.click();
   syncWizard();
 });
 // 拖放：影片與字幕一起拖進來自動分

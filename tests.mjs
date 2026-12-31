@@ -994,7 +994,7 @@ check('對照分段同一切點切上集影片與下集影片，尊重一起分�
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('照切點切上下集影片+字幕'));
-  assert.ok(app.includes('選影片才能一起切上集影片與下集影片'), '沒影片要提示選影片');
+  assert.ok(app.includes('沒有影片，只下載字幕上下集'), '沒影片只下載字幕');
   assert.ok(app.includes('for (const part of plan.videoParts)'), '同一次動作依序匯出上下集影片');
   assert.ok(app.includes('exportMode: state.exportMode'), '影片要尊重一起分開模式');
   assert.ok(app.includes('cues: tracks.zh || state.cues'), '一起模式燒中文基準字幕');
@@ -1011,11 +1011,24 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1402'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1402"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1410'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1410"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
+});
+
+check('下拉選功能區塊只顯示選到的', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  assert.ok(html.includes('<select id="block-select"'));
+  for (const t of ['字幕切上下集','AI剪輯','影片＋字幕','AI產生字幕','影片可不放']) assert.ok(html.includes(t), t);
+  assert.ok(html.includes('class="wizard-steps" hidden'), '未選區塊不顯示步驟');
+  assert.ok(css.includes('.wizard[data-block="subtitle"] #wizard-step-1{display:none}'));
+  assert.ok(css.includes('.wizard[data-block="generate"] #wizard-step-2'));
+  assert.ok(app.includes("wizardBlock === 'subtitle' ? !hasSubs"), '只放字幕可完成');
+  assert.ok(app.includes("wizardBlock === 'generate'"), 'AI產生字幕區塊');
 });
 
 await Promise.all(pendingChecks);

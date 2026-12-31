@@ -18,6 +18,7 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, splitCuesAtCut, planAlignedSplit, planAlignedVideoParts,
+  recommendCut, scanPageState, assistantReply,
 } from './lib.js';
 
 let passed = 0;
@@ -1011,8 +1012,8 @@ check('三步驟精靈第一眼與編輯隱藏', () => {
   assert.ok(css.includes('.wizard-card{grid-column:1/-1}'), '手機卡片要佔滿整列');
   assert.ok(css.includes('word-break:keep-all'), '手機按鈕文字不能被切碎');
   assert.ok(app.includes('syncWizard') && app.includes('DataTransfer'));
-  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1410'), f+'要加快取版本號');
-  assert.ok(app.includes("./lib.js?v=20261231-1410"), 'lib.js匯入要同版本');
+  for (const f of ['styles.css','app.js','lib.js']) assert.ok(html.includes(f+'?v=20261231-1415'), f+'要加快取版本號');
+  assert.ok(app.includes("./lib.js?v=20261231-1415"), 'lib.js匯入要同版本');
   assert.ok(css.includes('.wizard-steps{display:flex;flex-direction:column;width:100%}'), '手機精靈flex單欄滿版');
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size, ids.length, 'ID不能重複');
@@ -1029,6 +1030,32 @@ check('下拉選功能區塊只顯示選到的', () => {
   assert.ok(css.includes('.wizard[data-block="generate"] #wizard-step-2'));
   assert.ok(app.includes("wizardBlock === 'subtitle' ? !hasSubs"), '只放字幕可完成');
   assert.ok(app.includes("wizardBlock === 'generate'"), 'AI產生字幕區塊');
+});
+
+check('推薦切點與AI助手掃描目前狀態', () => {
+  const cues = [];
+  for (let i = 0; i < 40; i++) cues.push({ start: i * 18, end: i * 18 + 10, text: i === 20 ? '例如這個博卡喇號' : i === 19 ? '也有它很多的歷史的價值' : `第${i + 1}句教學內容` });
+  const rec = recommendCut(cues, 720);
+  assert.ok(rec && rec.cut > 300 && rec.cut < 430, `推薦切點要在中段，${rec?.cut}`);
+  assert.ok(rec.upperSummary.includes('上集到'));
+  assert.ok(rec.lowerSummary.includes('下集從'));
+  assert.ok(rec.upperDuration + rec.lowerDuration === rec.total);
+  const state = scanPageState({ block: 'subtitle', tracks: { zh: { cues }, en: { cues: cues.slice(0, 3) } }, recommendation: rec });
+  assert.equal(state.counts.zh, 40); assert.equal(state.ready, true);
+  const reply = assistantReply('現在怎麼了', cues, 720, { block: 'subtitle', tracks: { zh: { cues } }, recommendation: rec });
+  assert.match(reply.text, /字幕切上下集/); assert.match(reply.text, /中40句/); assert.match(reply.text, /推薦切/);
+  assert.ok(reply.actions.some((a) => a.id === 'use-cut'));
+  assert.ok(reply.actions.some((a) => a.id === 'finish'));
+  const trim = assistantReply('不要剪停頓', cues, 720, { block: 'ai', hasVideo: true });
+  assert.equal(trim.action, 'trim-off');
+  const missing = assistantReply('怎麼改', [], 0, { block: null });
+  assert.match(missing.text, /還缺/);
+  assert.ok(missing.actions.some((a) => a.id === 'block-subtitle'));
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const s of ['推薦切點','用這個切點','自己改時間','AI助手','切哪裡好','現在怎麼了','assistant-input']) assert.ok(html.includes(s), s);
+  assert.ok(app.includes('renderCutRecommend') && app.includes('askAssistant') && app.includes('scanPageState'));
+  assert.ok(app.includes("cloudFetch('/generate'"), '雲端生成只作可選補充');
 });
 
 await Promise.all(pendingChecks);

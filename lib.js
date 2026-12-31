@@ -2342,3 +2342,131 @@ export function planAlignedSplit(tracks = {}, cutSeconds, fileName = '字幕', o
   const video = planAlignedVideoParts(cutSeconds, options.duration, fileName, options.exportMode);
   return { cut: Math.max(0, Number(cutSeconds) || 0), files, reports, videoParts: video.parts, video };
 }
+
+// ---------- 推薦切點與AI助手：只用逐字稿原句，不編造摘要 ----------
+function shortCueText(text, max = 28) {
+  const clean = cleanCueText(String(text || '')).replace(/\s+/g, '');
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+export function recommendCut(cues, duration = 0, options = {}) {
+  const list = [...(cues || [])]
+    .filter((c) => c && Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start && c.text?.trim())
+    .sort((a, b) => a.start - b.start);
+  if (list.length < 2) return null;
+  const total = Math.max(Number(duration) || 0, ...list.map((c) => c.end));
+  if (total < 120) return null;
+  // 強制上下集兩段，平均附近找教學邏輯交界，不切句中
+  const parts = planNaturalParts(total, {
+    cues: list, silences: options.silences || [],
+    targetSeconds: Math.max(60, total / 2),
+    searchWindowSeconds: options.searchWindowSeconds || Math.max(60, total * 0.18),
+  });
+  if (parts.length < 2) return null;
+  const cut = parts[0].end;
+  const upper = list.filter((c) => c.end <= cut + 0.001);
+  const lower = list.filter((c) => c.start >= cut - 0.001);
+  if (!upper.length || !lower.length) return null;
+  const lastUpper = upper[upper.length - 1];
+  const firstLower = lower[0];
+  const gap = Math.max(0, firstLower.start - lastUpper.end);
+  const nextText = String(firstLower.text || '').trim();
+  let reason = '上下集長度接近，切在完整句子後面';
+  if (/^(例如|舉個例子|比如|像是)/.test(nextText)) reason = '上集講完概念，下集開始舉例子，教學邏輯最乾淨';
+  else if (/^(那|另外|接下來|再來|首先|第二|第三|最後|所以接下來|我們再|換)/.test(nextText)) reason = '下一句換主題，切在主題交界';
+  else if (gap >= 1.5) reason = `切點前有${gap.toFixed(1)}秒停頓，不會切斷句子`;
+  return {
+    cut, total,
+    upperDuration: cut, lowerDuration: total - cut,
+    upperCount: upper.length, lowerCount: lower.length,
+    upperLastText: shortCueText(lastUpper.text),
+    lowerFirstText: shortCueText(firstLower.text),
+    upperSummary: `上集到「${shortCueText(lastUpper.text)}」`,
+    lowerSummary: `下集從「${shortCueText(firstLower.text)}」開始`,
+    reason, cutKind: parts[0].cutKind || 'boundary', gap,
+  };
+}
+export function scanPageState(context = {}) {
+  const tracks = context.tracks || {};
+  const counts = {
+    zh: tracks.zh?.cues?.length || tracks.zh?.length || context.zhCount || 0,
+    en: tracks.en?.cues?.length || tracks.en?.length || context.enCount || 0,
+    th: tracks.th?.cues?.length || tracks.th?.length || context.thCount || 0,
+  };
+  if (!counts.zh && context.cueCount) counts.zh = context.cueCount;
+  const block = context.block || null;
+  const hasVideo = Boolean(context.hasVideo);
+  const hasSubs = counts.zh + counts.en + counts.th > 0;
+  const missing = [];
+  if (!block) missing.push('先選功能區塊');
+  if (block === 'subtitle' && !hasSubs) missing.push('放中英泰字幕，影片可不放');
+  if ((block === 'ai' || block === 'generate') && !hasVideo) missing.push('放影片');
+  if (block === 'both' && !hasVideo) missing.push('放影片');
+  if (block === 'both' && !hasSubs) missing.push('放字幕');
+  if (hasSubs && !counts.zh) missing.push('缺中文基準字幕，切點會比較不準');
+  const ready = Boolean(block) && missing.filter((m) => !m.startsWith('缺中文')).length === 0;
+  return {
+    block, hasVideo, hasSubs, counts, missing, ready,
+    recommendation: context.recommendation || null,
+    error: context.error || '',
+    busy: Boolean(context.busy),
+    exportMode: context.exportMode || 'together',
+    trimSilences: context.trimSilences !== false,
+  };
+}
+export function assistantReply(question, cues, duration = 0, context = {}) {
+  const q = String(question || '').trim();
+  const state = scanPageState(context);
+  const rec = state.recommendation || recommendCut(cues, duration, context);
+  const blockName = { subtitle: '字幕切上下集', ai: 'AI剪輯', both: '影片＋字幕', generate: 'AI產生字幕' }[state.block] || '還沒選功能';
+  const cutText = rec ? `推薦切${formatClock(rec.cut)}，${rec.reason}，上集${formatClock(rec.upperDuration)}、下集${formatClock(rec.lowerDuration)}，${rec.upperSummary}，${rec.lowerSummary}` : '';
+  const actions = [];
+  const addCutActions = () => {
+    if (rec) actions.push({ id: 'use-cut', label: `用${formatClock(rec.cut)}切點`, cut: rec.cut });
+    actions.push({ id: 'edit-cut', label: '自己改時間' });
+  };
+  if (/現在怎麼了|怎麼了|狀態|卡住|怎麼改|哪裡錯|錯誤|問題/.test(q)) {
+    const parts = [`現在選的是${blockName}`];
+    parts.push(state.hasVideo ? '影片已放' : '影片未放');
+    parts.push(`字幕中${state.counts.zh}句、英${state.counts.en}句、泰${state.counts.th}句`);
+    if (state.busy) parts.push('正在處理，等它跑完');
+    if (state.error) parts.push(`目前問題，${state.error}`);
+    if (state.missing.length) parts.push(`還缺，${state.missing.join('、')}`);
+    else if (state.ready) parts.push('東西齊了，可以按完成');
+    if (cutText) parts.push(cutText);
+    if (!state.block) actions.push({ id: 'block-subtitle', label: '選字幕切上下集' }, { id: 'block-both', label: '選影片＋字幕' });
+    if (state.missing.some((m) => m.includes('字幕'))) actions.push({ id: 'pick-subs', label: '選字幕' });
+    if (state.missing.some((m) => m.includes('影片'))) actions.push({ id: 'pick-video', label: '選影片' });
+    if (rec) addCutActions();
+    if (state.ready) actions.push({ id: 'finish', label: '直接完成' });
+    return { text: parts.join('，'), action: 'status', recommendation: rec, state, actions };
+  }
+  if (/不要剪停頓|保留停頓|別剪停頓/.test(q)) {
+    return { text: '好，停頓全部保留，不剪', action: 'trim-off', recommendation: rec, state, actions: [{ id: 'trim-off', label: '不要剪停頓' }, { id: 'trim-on', label: '還是剪停頓' }] };
+  }
+  if (/剪停頓|剪掉停頓|去停頓/.test(q)) {
+    return { text: '好，長停頓會剪掉，兩邊各留0.3秒', action: 'trim-on', recommendation: rec, state, actions: [{ id: 'trim-on', label: '剪停頓' }, { id: 'trim-off', label: '不要剪停頓' }] };
+  }
+  if (/分開|不要燒|乾淨/.test(q)) {
+    return { text: '好，影片乾淨版，字幕另外給SRT', action: 'separate', recommendation: rec, state, actions: [{ id: 'separate', label: '影片字幕分開' }, { id: 'together', label: '字幕燒進影片' }] };
+  }
+  if (/燒進|燒字幕|一起/.test(q)) {
+    return { text: '好，字幕燒進影片，另附SRT', action: 'together', recommendation: rec, state, actions: [{ id: 'together', label: '字幕燒進影片' }, { id: 'separate', label: '影片字幕分開' }] };
+  }
+  if (/切哪|切點|上下集|幫我切|自然分段|推薦/.test(q)) {
+    if (!rec) {
+      return { text: state.hasSubs ? '字幕太短或句數太少，先放完整中文字幕我再判斷' : '先放中文字幕，我看逐字稿幫妳找切點', action: 'need-subs', recommendation: null, state, actions: [{ id: 'pick-subs', label: '選字幕' }, { id: 'block-subtitle', label: '選字幕切上下集' }] };
+    }
+    addCutActions();
+    actions.push({ id: 'finish', label: '用這個切並完成' });
+    return { text: cutText, action: 'recommend-cut', recommendation: rec, state, actions };
+  }
+  if (/怎麼用|功能|可以做什麼|幫忙/.test(q)) {
+    return { text: '可以問我切哪裡好、幫我切上下集、不要剪停頓、影片字幕分開、現在怎麼了', action: 'help', recommendation: rec, state, actions: [{ id: 'ask-cut', label: '切哪裡好' }, { id: 'ask-status', label: '現在怎麼了' }] };
+  }
+  // 不假裝懂：先回目前狀態與可做的事，雲端生成只作可選補充由介面另行嘗試
+  return {
+    text: `我先看目前狀態，${blockName}，${state.missing.length ? `還缺${state.missing.join('、')}` : '東西齊了'}${cutText ? `，${cutText}` : ''}，妳可以問切哪裡好或不要剪停頓`,
+    action: 'unknown', recommendation: rec, state,
+    actions: [{ id: 'ask-cut', label: '切哪裡好' }, { id: 'ask-status', label: '現在怎麼了' }, ...(rec ? [{ id: 'use-cut', label: `用${formatClock(rec.cut)}切點`, cut: rec.cut }] : [])],
+  };
+}

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI字幕</title>
-<link rel="stylesheet" href="styles.css?v=20261231-1410">
-<link rel="modulepreload" href="lib.js?v=20261231-1410">
+<link rel="stylesheet" href="styles.css?v=20261231-1415">
+<link rel="modulepreload" href="lib.js?v=20261231-1415">
 </head>
 <body data-tab="proof" class="wizard-mode">
 <header class="topbar">
@@ -68,6 +68,21 @@
       <div class="wizard-num">3</div>
       <h3>完成上下集</h3>
       <p class="wizard-hint" id="wizard-cut-hint">切點自動找，教學邏輯優先</p>
+      <div class="cut-recommend" id="cut-recommend" hidden>
+        <p class="cut-recommend-label">推薦切點</p>
+        <p class="cut-recommend-time" id="cut-recommend-time"></p>
+        <p id="cut-recommend-reason"></p>
+        <p id="cut-recommend-upper"></p>
+        <p id="cut-recommend-lower"></p>
+        <p id="cut-recommend-lengths"></p>
+        <div class="cut-recommend-actions">
+          <button type="button" id="btn-use-cut">用這個切點</button>
+          <button type="button" id="btn-edit-cut">自己改時間</button>
+        </div>
+        <label id="cut-manual-wrap" hidden>切點時間
+          <input id="cut-manual-input" type="text" inputmode="numeric" placeholder="例如06:10">
+        </label>
+      </div>
       <div class="wizard-export-mode" role="group" aria-label="字幕模式">
         <button type="button" id="wizard-mode-together" aria-pressed="true">字幕燒進影片</button>
         <button type="button" id="wizard-mode-separate" aria-pressed="false">影片字幕分開</button>
@@ -78,6 +93,22 @@
       <div class="wizard-result" id="wizard-result" aria-live="polite"></div>
     </li>
   </ol>
+  <section class="ai-assistant" aria-label="AI助手">
+    <div class="ai-assistant-head"><span class="ai-assistant-mark" aria-hidden="true">✦</span><h3>AI助手</h3></div>
+    <p class="ai-assistant-note">用白話問就好，我會看目前放了什麼</p>
+    <div class="ai-assistant-chips">
+      <button type="button" data-assistant-q="切哪裡好">切哪裡好</button>
+      <button type="button" data-assistant-q="幫我切上下集">幫我切上下集</button>
+      <button type="button" data-assistant-q="不要剪停頓">不要剪停頓</button>
+      <button type="button" data-assistant-q="現在怎麼了">現在怎麼了</button>
+    </div>
+    <div class="ai-assistant-log" id="assistant-log" aria-live="polite"></div>
+    <div class="ai-assistant-actions" id="assistant-actions"></div>
+    <form class="ai-assistant-form" id="assistant-form">
+      <input id="assistant-input" type="text" placeholder="例如，幫我切上下集" autocomplete="off">
+      <button type="submit">問</button>
+    </form>
+  </section>
   <p class="wizard-foot">要改字幕、片頭片尾、素材，點右上「編輯」</p>
 </section>
 
@@ -317,6 +348,6 @@
   <button type="button" data-tab="review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>確認</button>
   <button type="button" data-tab="export"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>匯出</button>
 </nav>
-<script type="module" src="app.js?v=20261231-1410"></script>
+<script type="module" src="app.js?v=20261231-1415"></script>
 </body>
 </html>

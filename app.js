@@ -14,7 +14,8 @@ import {
   planNaturalParts, silenceCandidatesFromSamples, cuesForPart, partSrtDownload, transcriptionBlocks,
   planAiEdit, aiEditSrtDownload, verifyAiEdit, normalizeIntroOutro, offsetCues, ruleBasedIntroOutro,
   normalizeExportMode, exportModePlan, detectSubtitleLanguage, planAlignedSplit, planAlignedVideoParts,
-} from './lib.js?v=20261231-1410';
+  recommendCut, scanPageState, assistantReply,
+} from './lib.js?v=20261231-1415';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -658,6 +659,8 @@ function detectAlignedCut() {
   const zh = state.alignedTracks.zh?.cues?.length ? state.alignedTracks.zh.cues : state.cues;
   if (zh?.length) {
     const dur = Math.max(timelineDuration(), ...zh.map((c) => c.end));
+    const rec = recommendCut(zh, dur, { silences: state.silences });
+    if (rec) return rec.cut;
     const plan = planAiEdit(zh, dur, { trimSilences: false });
     if (plan.cuts.length) return plan.cuts[0];
   }
@@ -2733,7 +2736,7 @@ function syncWizard() {
   wizardEls.subStatus.textContent = hasSubs ? '字幕放好了，切點自動對照' : '沒有字幕也可以，AI會自己產生';
   const cut = typeof detectAlignedCut === 'function' ? detectAlignedCut() : null;
   wizardEls.cutHint.textContent = cut != null
-    ? `切點 ${formatClock(cut)}，中英泰照這個切，下集從00:00開始`
+    ? `推薦切${formatClock(cut)}，中英泰照這個切，下集從00:00開始`
     : '切點自動找，教學邏輯優先';
   const progress = els.progressText?.textContent?.trim();
   const report = els.alignedReport?.textContent?.trim();
@@ -2784,5 +2787,137 @@ wizardEls.root?.addEventListener('drop', (e) => {
 els.fileInput?.addEventListener('change', () => setTimeout(syncWizard, 100));
 els.alignedInput?.addEventListener('change', () => setTimeout(syncWizard, 300));
 els.video?.addEventListener('loadedmetadata', syncWizard);
-setInterval(syncWizard, 700);
+
+// ---------- 推薦切點與AI助手 ----------
+let wizardCutManual = false;
+function currentZhCues() {
+  return state.alignedTracks.zh?.cues?.length ? state.alignedTracks.zh.cues : state.cues;
+}
+function currentRecommendation() {
+  const zh = currentZhCues();
+  if (!zh?.length) return null;
+  const dur = Math.max(timelineDuration(), ...zh.map((c) => c.end));
+  return recommendCut(zh, dur, { silences: state.silences });
+}
+function applyCut(cut, manual = false) {
+  if (cut == null) return;
+  wizardCutManual = manual;
+  if (els.alignedCut) els.alignedCut.value = formatClock(cut);
+  const input = $('cut-manual-input');
+  if (input) input.value = formatClock(cut);
+  renderCutRecommend();
+  syncWizard();
+}
+function renderCutRecommend() {
+  const box = $('cut-recommend');
+  if (!box) return null;
+  const rec = currentRecommendation();
+  const show = Boolean(rec && wizardHasSubs() && (wizardBlock === 'subtitle' || wizardBlock === 'both' || !wizardBlock));
+  box.hidden = !show;
+  if (!show) return rec;
+  // 預設就用推薦切點，使用者改過才保留手填
+  if (!wizardCutManual && els.alignedCut && !els.alignedCut.value) els.alignedCut.value = formatClock(rec.cut);
+  const chosen = els.alignedCut?.value ? parseClock(els.alignedCut.value) : rec.cut;
+  $('cut-recommend-time').textContent = formatClock(chosen ?? rec.cut);
+  $('cut-recommend-reason').textContent = wizardCutManual ? '這是妳自己改的切點' : rec.reason;
+  $('cut-recommend-upper').textContent = rec.upperSummary;
+  $('cut-recommend-lower').textContent = rec.lowerSummary;
+  $('cut-recommend-lengths').textContent = `上集${formatClock(rec.upperDuration)}，${rec.upperCount}句，下集${formatClock(rec.lowerDuration)}，${rec.lowerCount}句，中英泰照同一個切點`;
+  $('btn-use-cut').textContent = `用這個切點 ${formatClock(rec.cut)}`;
+  return rec;
+}
+$('btn-use-cut')?.addEventListener('click', () => {
+  const rec = currentRecommendation();
+  if (rec) applyCut(rec.cut, false);
+  $('cut-manual-wrap').hidden = true;
+});
+$('btn-edit-cut')?.addEventListener('click', () => {
+  const wrap = $('cut-manual-wrap');
+  wrap.hidden = false;
+  const rec = currentRecommendation();
+  const input = $('cut-manual-input');
+  if (input && !input.value && rec) input.value = formatClock(rec.cut);
+  input?.focus(); input?.select();
+});
+$('cut-manual-input')?.addEventListener('change', (e) => {
+  const cut = parseClock(e.target.value.trim());
+  if (cut != null) applyCut(cut, true);
+});
+function assistantContext() {
+  const rec = currentRecommendation();
+  return {
+    block: wizardBlock, hasVideo: Boolean(state.currentFile),
+    tracks: state.alignedTracks, cueCount: state.cues.length,
+    recommendation: rec, busy: state.autoRunning || state.transcribing || state.exportingVideo || state.completingFilm,
+    error: els.alignedReport?.textContent?.includes('找不到') ? els.alignedReport.textContent.trim() : '',
+    exportMode: state.exportMode, trimSilences: els.aiTrim?.checked !== false,
+  };
+}
+function assistantSay(text, who = 'assistant') {
+  const log = $('assistant-log');
+  if (!log) return;
+  const p = document.createElement('p');
+  p.className = `ai-assistant-msg ${who}`;
+  p.textContent = text;
+  log.appendChild(p);
+  while (log.children.length > 8) log.firstChild.remove();
+}
+function applyAssistantAction(action) {
+  if (!action) return;
+  if (action.id === 'use-cut') applyCut(action.cut ?? currentRecommendation()?.cut, false);
+  else if (action.id === 'edit-cut') $('btn-edit-cut')?.click();
+  else if (action.id === 'trim-off' || action.id === 'trim-on') {
+    if (els.aiTrim) els.aiTrim.checked = action.id === 'trim-on';
+    assistantSay(action.id === 'trim-on' ? '已改成剪停頓' : '已改成不要剪停頓');
+  } else if (action.id === 'separate') els.btnModeSeparate?.click();
+  else if (action.id === 'together') els.btnModeTogether?.click();
+  else if (action.id === 'block-subtitle' || action.id === 'block-both') {
+    const select = $('block-select');
+    if (select) { select.value = action.id === 'block-subtitle' ? 'subtitle' : 'both'; select.dispatchEvent(new Event('change', { bubbles: true })); }
+  } else if (action.id === 'pick-subs') els.alignedInput?.click();
+  else if (action.id === 'pick-video') els.fileInput?.click();
+  else if (action.id === 'finish') wizardEls.finish?.click();
+  else if (action.id === 'ask-cut') askAssistant('切哪裡好');
+  else if (action.id === 'ask-status') askAssistant('現在怎麼了');
+  syncWizard();
+}
+async function askAssistant(question) {
+  const q = String(question || '').trim();
+  if (!q) return;
+  assistantSay(q, 'user');
+  const zh = currentZhCues();
+  const dur = zh?.length ? Math.max(timelineDuration(), ...zh.map((c) => c.end)) : timelineDuration();
+  const reply = assistantReply(q, zh, dur, assistantContext());
+  assistantSay(reply.text);
+  const box = $('assistant-actions');
+  if (box) {
+    box.innerHTML = '';
+    for (const action of reply.actions || []) {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.textContent = action.label;
+      btn.addEventListener('click', () => applyAssistantAction(action));
+      box.appendChild(btn);
+    }
+  }
+  // 規則答不出來才試雲端生成，沒有端點就保留規則回答，不假裝
+  if (reply.action === 'unknown' && cloudBase()) {
+    try {
+      const data = await cloudFetch('/generate', { prompt: q, state: scanPageState(assistantContext()) });
+      const extra = data?.text || data?.answer;
+      if (extra) assistantSay(`雲端補充，${extra}`);
+    } catch {}
+  }
+  renderCutRecommend();
+}
+document.querySelectorAll('[data-assistant-q]').forEach((btn) => {
+  btn.addEventListener('click', () => askAssistant(btn.dataset.assistantQ));
+});
+$('assistant-form')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = $('assistant-input');
+  askAssistant(input.value);
+  input.value = '';
+});
+
+setInterval(() => { syncWizard(); renderCutRecommend(); }, 700);
 syncWizard();
